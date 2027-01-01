@@ -1,0 +1,999 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Wallcat: Caçada do Mouro</title>
+  <style>
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      background: #020617; overflow: hidden;
+    }
+    #game { display: block; width: 100vw; height: 100vh; touch-action: none; }
+    .controls {
+      position: fixed; bottom: 18px; left: 16px; right: 16px;
+      display: flex; justify-content: space-between; align-items: flex-end;
+      pointer-events: none; z-index: 20;
+    }
+    .dpad-cross {
+      display: grid; grid-template-columns: repeat(3, 58px); grid-template-rows: repeat(3, 58px);
+      gap: 4px; pointer-events: auto; touch-action: none;
+    }
+    .btn {
+      border-radius: 14px; border: 2px solid rgba(226, 232, 240, 0.35);
+      background: rgba(15, 23, 42, 0.72); color: #f8fafc;
+      font-weight: 800; font-size: 14px; display: flex; align-items: center; justify-content: center;
+      touch-action: none;
+    }
+    .btn.active { background: rgba(250, 204, 21, 0.28); border-color: #fde047; transform: scale(0.95); }
+    .btn-up { grid-column: 2; grid-row: 1; }
+    .btn-left { grid-column: 1; grid-row: 2; }
+    .btn-right { grid-column: 3; grid-row: 2; }
+    .btn-down { grid-column: 2; grid-row: 3; border-color: rgba(250, 204, 21, 0.7); }
+    .btn-attack {
+      width: 96px; height: 96px; border-radius: 999px; font-size: 13px;
+      border-color: rgba(248, 113, 113, 0.85); pointer-events: auto;
+    }
+    .overlay {
+      position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+      background: rgba(2, 6, 23, 0.55); z-index: 30;
+    }
+    .overlay.hidden { display: none; }
+    .overlay button {
+      padding: 14px 34px; border-radius: 999px; border: 2px solid #fde047;
+      background: #0f172a; color: #fde047; font-weight: 800; font-size: 16px;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+
+  <div class="controls">
+    <div class="dpad-cross">
+      <div class="btn btn-up" id="btnUp">▲</div>
+      <div class="btn btn-left" id="btnLeft">◀</div>
+      <div class="btn btn-right" id="btnRight">▶</div>
+      <div class="btn btn-down" id="btnDown">▼</div>
+    </div>
+    <div class="btn btn-attack" id="btnAttack">ATAQUE</div>
+  </div>
+
+  <div class="overlay" id="overlay">
+    <button id="btnStart" type="button">JOGAR</button>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const overlay = document.getElementById('overlay');
+    const btnStart = document.getElementById('btnStart');
+    const btnAttack = document.getElementById('btnAttack');
+
+    const IDLE_SHEET_FILE = 'espera_ansioso.png';
+    const CLOUDS_FILE = 'wallcat_nuvens.png';
+
+    const CFG = {
+      VIEW_W: 1280, VIEW_H: 720,
+      WALL_TOP_Y: 446, WALL_TRIM_RATIO: 0.74, WALL_WIDTH_SCALE: 0.90, CEMETERY_OVERLAP_PX: 24,
+      CAT_GROUND_Y: 558, WALK_Y_OFFSET: 0,
+      CAT_COLS: 2, CAT_ROWS: 3, CAT_DRAW_H: 340,
+      SPRITE_FOOT_OFFSET: 2, MOON_Y: -55, MOON_SIZE: 460,
+      MOVE_SPEED: 290, POUNCE_SCROLL_SPEED: 620,
+      STRIDE_PX: 92, GRAVITY: 1850, JUMP_VY: -760, POUNCE_VY: -520,
+      WALK_START_DURATION: 0.12, LAND_HOLD_DURATION: 0.18,
+      ALARM_RANGE_PX: 340, TRACK_EXIT_RANGE_PX: 260, ALARM_FRAME_SEC: 0.14,
+      FIRST_RAT_DELAY_SEC: 120.0,
+      SHADOW_Y_OFFSET: -6, SHADOW_OFFSET_X: 8, SHADOW_FADE_HEIGHT: 115,
+      CLOUD_COLS: 2, CLOUD_ROWS: 3,
+      CLOUD_BASE_H: 255,
+      CLOUD_MAX_ACTIVE: 10,
+      CLOUD_ZERO_X: 0,
+      CLOUD_TOP_GAP_X: 560,
+      CLOUD_OFFSET_Y: -22,
+      SHOW_DEBUG_GUIDES: false,
+      SKY_ONLY_TEST: false,
+      WHITE_BG_TEST: false
+    };
+
+    const SHEET_SCALE = {
+      idleWalk: 1.0,
+      walk: 0.96,
+      jump: 1.0,
+      defense: 1.0
+    };
+
+    const WALK_SEQUENCE = [0, 1, 2, 3, 4, 5];
+    const ALARM_SEQUENCE = [0, 1, 2, 3, 4, 5];
+
+    const IDLE_TIMELINE = [
+      { frame: 0, duration: 6.0,  name: 'idle_up' },
+      { frame: 1, duration: 6.0,  name: 'idle_down' },
+      { frame: 2, duration: 1.8,  name: 'sit' },
+      { frame: 3, duration: 20.0, name: 'lie' },
+      { frame: 4, duration: 1.4,  name: 'stretch' },
+      { frame: 5, duration: 1.6,  name: 'stand_paw' }
+    ];
+
+    const CAT_ANCHOR_X = CFG.VIEW_W * 0.46;
+
+    let state = 'menu';
+    let lastTs = 0;
+    let scrollWall = 0, scrollCemetery = 0, walkDistance = 0, worldVx = 0;
+    let nextRatTimer = CFG.FIRST_RAT_DELAY_SEC;
+    let fatalError = '';
+
+    const CLOUD_DECK_SIZE = CFG.CLOUD_COLS * CFG.CLOUD_ROWS;
+    const CLOUD_LANE_COUNT = 5;
+    let cloudDeck = [];
+    let lastCloudFrame = -1;
+    let lastCloudLane = -1;
+    let laneCursor = 0;
+    let cloudsSeeded = false;
+    let cloudBurstStep = 0;
+    const activeClouds = [];
+
+    const input = { left: false, right: false, up: false, down: false };
+    const activeTouches = new Map();
+    const rats = [];
+
+    const cat = {
+      x: CAT_ANCHOR_X, y: CFG.CAT_GROUND_Y, vy: 0, facing: 1,
+      onGround: true, mode: 'idle_up',
+      strikeTimer: 0, pounceActive: false, pounceLandTimer: 0, jumpLandTimer: 0,
+      idleIndex: 0, idleTimer: 0, idleFrame: 0,
+      walkStartTimer: 0, wasMoving: false, wasInAttack: false,
+      alarmActive: false, alarmTimer: 0, alarmStep: 0, alarmLoop: false, alarmConsumed: false,
+      hadThreatLastFrame: false,
+      alertTextTimer: 0
+    };
+
+    const assets = { bg: {}, sheets: {}, missing: [] };
+
+    function loadTrackedImg(src) {
+      const img = new Image();
+      img.decoding = 'async';
+      img.onload = () => {
+        if (typeof img.decode === 'function') {
+          img.decode().catch(() => {});
+        }
+      };
+      img.onerror = () => {
+        if (!assets.missing.includes(src)) assets.missing.push(src);
+      };
+      img.src = src;
+      return img;
+    }
+
+    function initAssets() {
+      assets.missing = [];
+      assets.bg.sky = loadTrackedImg('wallcat_sky_bg.jpg');
+      assets.bg.moon = loadTrackedImg('wallcat_moon_fixed.png');
+      assets.bg.clouds = loadTrackedImg(CLOUDS_FILE);
+      assets.bg.cemetery = loadTrackedImg('wallcat_cemetery_bg.png');
+      assets.bg.wall = loadTrackedImg('wallcat_wall_fg.png');
+
+      assets.sheets.idleWalk = loadTrackedImg(IDLE_SHEET_FILE);
+      assets.sheets.walk = loadTrackedImg('wallcat_walk_2x3.png');
+      assets.sheets.jump = loadTrackedImg('wallcat_jump_2x3.png');
+      assets.sheets.defense = loadTrackedImg('wallcat_defense_2x3.png');
+    }
+
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.max(1, Math.floor(window.innerWidth * dpr));
+      canvas.height = Math.max(1, Math.floor(window.innerHeight * dpr));
+    }
+    window.addEventListener('resize', resize);
+
+    function getViewportTransform() {
+      const isPortrait = canvas.height > canvas.width;
+      const scale = isPortrait
+        ? Math.min(canvas.width / CFG.VIEW_W, (canvas.height * 0.72) / CFG.VIEW_H)
+        : Math.max(canvas.width / CFG.VIEW_W, canvas.height / CFG.VIEW_H);
+      const ox = (canvas.width - CFG.VIEW_W * scale) * 0.5;
+      const oy = isPortrait ? 48 : (canvas.height - CFG.VIEW_H * scale) * 0.78;
+      return { scale, ox, oy };
+    }
+
+    function getCloudLaneYs() {
+      const moonTopY = CFG.MOON_Y;
+      const moonCenterY = CFG.MOON_Y + CFG.MOON_SIZE * 0.5;
+      const pinkY = moonTopY + 56;
+      const blueY = moonCenterY - 120;
+      const cyanY = (pinkY + blueY) * 0.5;
+      const offsetY = CFG.CLOUD_OFFSET_Y || 0;
+      return [
+        pinkY + offsetY,
+        cyanY + offsetY,
+        blueY + offsetY,
+        moonCenterY - 25 + offsetY,
+        moonCenterY + 62 + offsetY
+      ];
+    }
+
+    function refillCloudDeck() {
+      const deck = [];
+      for (let i = 0; i < CLOUD_DECK_SIZE; i++) deck.push(i);
+      for (let i = deck.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [deck[i], deck[j]] = [deck[j], deck[i]];
+      }
+      if (deck.length > 1 && deck[0] === lastCloudFrame) {
+        [deck[0], deck[1]] = [deck[1], deck[0]];
+      }
+      cloudDeck = deck;
+    }
+
+    function isWindFrame(frame) {
+      return frame === 5;
+    }
+
+    function pickNextCloudLane(usedLanes = []) {
+      for (let attempt = 0; attempt < CLOUD_LANE_COUNT; attempt++) {
+        const candidate = (laneCursor + attempt) % CLOUD_LANE_COUNT;
+        if (!usedLanes.includes(candidate) && candidate !== lastCloudLane) {
+          laneCursor = (candidate + 1) % CLOUD_LANE_COUNT;
+          lastCloudLane = candidate;
+          return candidate;
+        }
+      }
+      for (let attempt = 0; attempt < CLOUD_LANE_COUNT; attempt++) {
+        const candidate = (laneCursor + attempt) % CLOUD_LANE_COUNT;
+        if (!usedLanes.includes(candidate)) {
+          laneCursor = (candidate + 1) % CLOUD_LANE_COUNT;
+          lastCloudLane = candidate;
+          return candidate;
+        }
+      }
+      const fallback = laneCursor % CLOUD_LANE_COUNT;
+      laneCursor = (fallback + 1) % CLOUD_LANE_COUNT;
+      lastCloudLane = fallback;
+      return fallback;
+    }
+
+    function spawnCloud(img, opts = {}) {
+      if (cloudDeck.length === 0) refillCloudDeck();
+      const frame = cloudDeck.pop();
+      lastCloudFrame = frame;
+
+      const lane = opts.lane !== undefined ? opts.lane : pickNextCloudLane();
+      const laneYs = getCloudLaneYs();
+      const jitter = lane <= 2 ? (Math.random() * 8 - 4) : (Math.random() * 14 - 7);
+      const laneY = laneYs[lane] + jitter;
+
+      const isVoluminous = frame === 1 || frame === 3;
+      const isThinOrWind = frame === 0 || frame === 5;
+
+      const laneScaleMod = lane === 0 ? 0.88 : (lane === 1 ? 0.94 : (lane === 2 ? 1.02 : (lane === 3 ? 1.04 : 0.96)));
+      const scale = (isVoluminous ? (1.10 + Math.random() * 0.20) : (0.86 + Math.random() * 0.22)) * laneScaleMod;
+      const stretchX = isWindFrame(frame) ? (1.42 + Math.random() * 0.22) : (1.22 + Math.random() * 0.18);
+      const alpha = isThinOrWind ? (0.34 + Math.random() * 0.12) : (0.48 + Math.random() * 0.14);
+      const speed = (15 + Math.random() * 9) * (isVoluminous ? 0.85 : 1.12);
+
+      const cw = img.naturalWidth / CFG.CLOUD_COLS;
+      const ch = img.naturalHeight / CFG.CLOUD_ROWS;
+      const drawH = CFG.CLOUD_BASE_H * scale;
+      const drawW = drawH * (cw / ch) * stretchX;
+
+      const startX = opts.startX !== undefined
+        ? opts.startX
+        : CFG.VIEW_W + 40 + Math.random() * 90;
+
+      activeClouds.push({
+        frame,
+        lane,
+        x: startX,
+        y: laneY,
+        drawW,
+        drawH,
+        alpha,
+        speed,
+        triggeredZero: false
+      });
+    }
+
+    function spawnAlternatingBatch(img) {
+      const isDouble = (cloudBurstStep % 2 === 0);
+      cloudBurstStep++;
+
+      if (isDouble) {
+        const usedLanes = [];
+        for (let i = 0; i < 2; i++) {
+          if (activeClouds.length >= CFG.CLOUD_MAX_ACTIVE) break;
+          const lane = pickNextCloudLane(usedLanes);
+          usedLanes.push(lane);
+          const staggerX = CFG.VIEW_W + 45 + i * 250 + Math.random() * 60;
+          spawnCloud(img, { lane, startX: staggerX });
+        }
+
+        const extraLanes = [2, 1, 0];
+        extraLanes.forEach((lane, idx) => {
+          if (activeClouds.length >= CFG.CLOUD_MAX_ACTIVE) return;
+          lastCloudLane = lane;
+          spawnCloud(img, {
+            lane,
+            startX: CFG.VIEW_W + CFG.CLOUD_TOP_GAP_X + idx * 190 + Math.random() * 80
+          });
+        });
+      } else {
+        if (activeClouds.length < CFG.CLOUD_MAX_ACTIVE) {
+          const lane = pickNextCloudLane();
+          spawnCloud(img, {
+            lane,
+            startX: CFG.VIEW_W + 60 + Math.random() * 80
+          });
+        }
+      }
+    }
+
+    function updateClouds(dt) {
+      const img = assets.bg.clouds;
+      if (!img || !img.complete || img.naturalWidth === 0) return;
+
+      if (!cloudsSeeded) {
+        refillCloudDeck();
+        spawnCloud(img, { lane: 0, startX: CFG.VIEW_W * 0.78 });
+        spawnCloud(img, { lane: 1, startX: CFG.VIEW_W * 0.56 });
+        spawnCloud(img, { lane: 2, startX: CFG.VIEW_W * 0.36 });
+        spawnCloud(img, { lane: 3, startX: CFG.VIEW_W * 0.16 });
+        cloudsSeeded = true;
+      }
+
+      let triggerBatch = false;
+
+      for (let i = activeClouds.length - 1; i >= 0; i--) {
+        const c = activeClouds[i];
+        c.x -= (c.speed + Math.abs(worldVx) * 0.06) * dt;
+
+        if (i === 0 && !c.triggeredZero && c.x <= CFG.CLOUD_ZERO_X) {
+          c.triggeredZero = true;
+          triggerBatch = true;
+        }
+
+        if (c.x + c.drawW < -240) {
+          activeClouds.splice(i, 1);
+        }
+      }
+
+      if (triggerBatch) {
+        spawnAlternatingBatch(img);
+      }
+    }
+
+    function resetIdle() {
+      cat.idleIndex = 0;
+      cat.idleTimer = 0;
+      cat.idleFrame = 0;
+      cat.mode = IDLE_TIMELINE[0].name;
+    }
+
+    function resetAlarm() {
+      cat.alarmActive = false;
+      cat.alarmTimer = 0;
+      cat.alarmStep = 0;
+      cat.alarmLoop = false;
+    }
+
+    function decideRatAi() {
+      const roll = Math.random();
+      if (roll < 0.25) return 'pass_through';
+      if (roll < 0.45) return 'flee_right';
+      if (roll < 0.78) return 'charge_and_exit';
+      return 'camp_attack';
+    }
+
+    function spawnBigRat() {
+      const ai = decideRatAi();
+      rats.push({
+        type: 'big',
+        ai,
+        x: CFG.VIEW_W + 95,
+        y: CFG.CAT_GROUND_Y,
+        vx: -230,
+        hp: ai === 'camp_attack' ? 3 : 2,
+        attackedCat: false,
+        attackCooldown: 0,
+        decisionTimer: 0.6 + Math.random() * 0.9,
+        flashTimer: 0
+      });
+    }
+
+    function startGame() {
+      state = 'playing';
+      rats.length = 0;
+      nextRatTimer = CFG.FIRST_RAT_DELAY_SEC;
+      overlay.classList.add('hidden');
+
+      input.left = false;
+      input.right = false;
+      input.up = false;
+      input.down = false;
+      activeTouches.clear();
+      worldVx = 0;
+      walkDistance = 0;
+
+      cat.x = CAT_ANCHOR_X;
+      cat.y = CFG.CAT_GROUND_Y;
+      cat.vy = 0;
+      cat.facing = 1;
+      cat.onGround = true;
+      cat.strikeTimer = 0;
+      cat.pounceActive = false;
+      cat.pounceLandTimer = 0;
+      cat.jumpLandTimer = 0;
+      cat.walkStartTimer = 0;
+      cat.wasMoving = false;
+      cat.wasInAttack = false;
+      cat.alarmConsumed = false;
+      cat.hadThreatLastFrame = false;
+      cat.alertTextTimer = 0;
+      resetAlarm();
+      resetIdle();
+    }
+
+    function triggerAttackOrPounce() {
+      if (state !== 'playing') return;
+      if (cat.pounceActive || cat.pounceLandTimer > 0) return;
+
+      resetAlarm();
+      if (input.down && cat.onGround) {
+        cat.pounceActive = true;
+        cat.onGround = false;
+        cat.vy = CFG.POUNCE_VY;
+        cat.jumpLandTimer = 0;
+        resetIdle();
+        return;
+      }
+      if (cat.onGround && !input.up) {
+        cat.strikeTimer = 0.25;
+        cat.wasInAttack = true;
+        resetIdle();
+      }
+    }
+
+    function updateIdle(dt) {
+      cat.idleTimer += dt;
+      const step = IDLE_TIMELINE[cat.idleIndex];
+      if (cat.idleTimer >= step.duration) {
+        cat.idleTimer -= step.duration;
+        cat.idleIndex = (cat.idleIndex + 1) % IDLE_TIMELINE.length;
+      }
+      const cur = IDLE_TIMELINE[cat.idleIndex];
+      cat.idleFrame = cur.frame;
+      cat.mode = cur.name;
+    }
+
+    function updateBigRats(dt) {
+      for (let i = rats.length - 1; i >= 0; i--) {
+        const r = rats[i];
+        r.x -= worldVx * dt;
+        if (r.attackCooldown > 0) r.attackCooldown = Math.max(0, r.attackCooldown - dt);
+        if (r.flashTimer > 0) r.flashTimer = Math.max(0, r.flashTimer - dt);
+        r.decisionTimer -= dt;
+
+        const dx = r.x - cat.x;
+        const playerDodging = !cat.onGround && !cat.pounceActive;
+        const playerPouncing = cat.pounceActive || cat.pounceLandTimer > 0;
+
+        if (playerPouncing && Math.abs(dx) <= 95 && Math.abs(cat.y - r.y) <= 120) {
+          rats.splice(i, 1);
+          continue;
+        }
+
+        if (r.ai === 'flee_right' && !r.attackedCat && dx > 0 && dx < 270 && r.decisionTimer <= 0) {
+          r.vx = 280;
+        } else if ((r.ai === 'charge_and_exit' || r.ai === 'camp_attack') && !r.attackedCat) {
+          r.vx = dx > 14 ? -305 : 0;
+          if (Math.abs(dx) <= 56 && cat.onGround && r.attackCooldown <= 0 && !playerDodging) {
+            r.attackedCat = true;
+            r.attackCooldown = 1.25;
+            r.flashTimer = 0.35;
+            r.vx = r.ai === 'charge_and_exit' ? -295 : -110;
+          }
+        } else if (r.ai === 'camp_attack' && r.attackedCat && r.decisionTimer <= 0) {
+          if (r.x < cat.x - 140) r.vx = 185;
+          else if (r.x > cat.x + 140) r.vx = -255;
+          else if (Math.abs(dx) <= 56 && cat.onGround && r.attackCooldown <= 0 && !playerDodging) {
+            r.attackCooldown = 1.4;
+            r.flashTimer = 0.35;
+          }
+          r.decisionTimer = 0.45 + Math.random() * 0.5;
+        }
+
+        r.x += r.vx * dt;
+        if (r.x < -180 || r.x > CFG.VIEW_W + 280 || r.hp <= 0) {
+          rats.splice(i, 1);
+        }
+      }
+    }
+
+    function findThreatRat() {
+      return rats.find((r) => {
+        if (!r || r.type !== 'big' || r.hp <= 0) return false;
+        const dx = r.x - cat.x;
+        const incomingFromRight = dx > 0 && dx <= CFG.ALARM_RANGE_PX && r.vx <= 0;
+        const exitingLeftAfterAttack = r.attackedCat && dx < 0 && Math.abs(dx) <= CFG.TRACK_EXIT_RANGE_PX && r.vx < 0;
+        return incomingFromRight || exitingLeftAfterAttack;
+      }) || null;
+    }
+
+    function update(dt) {
+      updateClouds(dt);
+
+      if (state !== 'playing') {
+        cat.facing = 1;
+        updateIdle(dt);
+        return;
+      }
+
+      nextRatTimer -= dt;
+      if (nextRatTimer <= 0 && rats.length === 0) {
+        spawnBigRat();
+        nextRatTimer = CFG.FIRST_RAT_DELAY_SEC;
+      }
+
+      const hadLanding = cat.pounceLandTimer > 0 || cat.jumpLandTimer > 0;
+      if (cat.pounceLandTimer > 0) cat.pounceLandTimer = Math.max(0, cat.pounceLandTimer - dt);
+      if (cat.jumpLandTimer > 0) cat.jumpLandTimer = Math.max(0, cat.jumpLandTimer - dt);
+      if (hadLanding && cat.pounceLandTimer === 0 && cat.jumpLandTimer === 0) {
+        resetIdle();
+      }
+
+      if (cat.strikeTimer > 0) {
+        cat.strikeTimer = Math.max(0, cat.strikeTimer - dt);
+      } else if (cat.wasInAttack) {
+        cat.wasInAttack = false;
+        resetIdle();
+      }
+
+      if (cat.walkStartTimer > 0) cat.walkStartTimer = Math.max(0, cat.walkStartTimer - dt);
+      if (cat.alertTextTimer > 0) cat.alertTextTimer = Math.max(0, cat.alertTextTimer - dt);
+
+      const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+      const isLanding = cat.pounceLandTimer > 0 || cat.jumpLandTimer > 0;
+      const canMove = cat.onGround && !input.down && !cat.pounceActive && !isLanding && cat.strikeTimer <= 0;
+      const wasWalking = canMove && dir !== 0;
+
+      if (cat.pounceActive) {
+        worldVx = cat.facing * CFG.POUNCE_SCROLL_SPEED;
+        cat.wasMoving = false;
+      } else if (wasWalking) {
+        cat.facing = dir;
+        if (!cat.wasMoving) cat.walkStartTimer = CFG.WALK_START_DURATION;
+        cat.wasMoving = true;
+        worldVx = dir * CFG.MOVE_SPEED;
+      } else {
+        if (cat.wasMoving) resetIdle();
+        cat.wasMoving = false;
+        cat.walkStartTimer = 0;
+        worldVx = 0;
+      }
+
+      if (input.up && cat.onGround && !cat.pounceActive && !isLanding) {
+        cat.vy = CFG.JUMP_VY;
+        cat.onGround = false;
+        resetAlarm();
+        resetIdle();
+      }
+
+      if (!cat.onGround) {
+        cat.vy += CFG.GRAVITY * dt;
+        cat.y += cat.vy * dt;
+        if (cat.y >= CFG.CAT_GROUND_Y) {
+          cat.y = CFG.CAT_GROUND_Y;
+          cat.vy = 0;
+          cat.onGround = true;
+          if (cat.pounceActive) {
+            cat.pounceActive = false;
+            cat.pounceLandTimer = CFG.LAND_HOLD_DURATION;
+          } else {
+            cat.jumpLandTimer = CFG.LAND_HOLD_DURATION;
+          }
+          resetIdle();
+        }
+      }
+
+      const threat = findThreatRat();
+      if (!threat) {
+        if (cat.hadThreatLastFrame || cat.alarmActive || cat.alarmConsumed) {
+          resetAlarm();
+          cat.alarmConsumed = false;
+          if (cat.onGround && !wasWalking) cat.facing = 1;
+          resetIdle();
+        }
+        cat.hadThreatLastFrame = false;
+      } else {
+        cat.hadThreatLastFrame = true;
+        cat.alertTextTimer = 0.45;
+        if (threat.attackedCat && threat.x < cat.x && threat.vx < 0) {
+          cat.facing = -1;
+        } else if (threat.x > cat.x && cat.onGround && !wasWalking) {
+          cat.facing = 1;
+        }
+
+        if (cat.onGround && !cat.pounceActive && !isLanding && cat.strikeTimer <= 0 && !cat.alarmConsumed) {
+          if (!cat.alarmActive) {
+            cat.alarmActive = true;
+            cat.alarmStep = 0;
+            cat.alarmTimer = 0;
+            cat.alarmLoop = !wasWalking;
+          } else {
+            cat.alarmTimer += dt;
+            if (cat.alarmTimer >= CFG.ALARM_FRAME_SEC) {
+              cat.alarmTimer -= CFG.ALARM_FRAME_SEC;
+              const nextStep = cat.alarmStep + 1;
+              if (nextStep >= ALARM_SEQUENCE.length) {
+                if (cat.alarmLoop) {
+                  cat.alarmStep = 0;
+                } else {
+                  resetAlarm();
+                  cat.alarmConsumed = true;
+                  resetIdle();
+                }
+              } else {
+                cat.alarmStep = nextStep;
+              }
+            }
+          }
+          if (cat.alarmActive) {
+            worldVx = 0;
+            cat.wasMoving = false;
+          }
+        }
+      }
+
+      updateBigRats(dt);
+
+      scrollWall -= worldVx * dt;
+      scrollCemetery -= worldVx * 0.42 * dt;
+      if (Math.abs(worldVx) > 0 && cat.onGround && !cat.pounceActive && !cat.alarmActive) {
+        walkDistance += Math.abs(worldVx) * dt;
+      }
+
+      if (!cat.onGround) {
+        cat.mode = cat.pounceActive ? (cat.vy < 0 ? 'pounce_leap' : 'pounce_grab') : (cat.vy < 0 ? 'jump_up' : 'jump_dodge');
+      } else if (cat.pounceLandTimer > 0) {
+        cat.mode = 'pounce_land';
+      } else if (cat.jumpLandTimer > 0) {
+        cat.mode = 'jump_land';
+      } else if (cat.strikeTimer > 0) {
+        cat.mode = 'attack';
+      } else if (cat.alarmActive) {
+        cat.mode = cat.alarmLoop ? 'alarm_loop' : 'alarm_once';
+      } else if (input.down) {
+        cat.mode = 'crouch_aim';
+      } else if (Math.abs(worldVx) > 0) {
+        cat.mode = cat.walkStartTimer > 0 ? 'walk_start' : 'walk';
+      } else {
+        updateIdle(dt);
+      }
+    }
+
+    function drawTiled(img, offsetX, y, h, trimRatio = 0, widthScale = 1) {
+      if (!img || !img.complete || img.naturalWidth === 0) return false;
+      const sy = Math.floor(img.naturalHeight * trimRatio);
+      const sh = Math.max(1, img.naturalHeight - sy);
+      const w = h * (img.naturalWidth / sh) * widthScale;
+      const startX = ((offsetX % w) + w) % w - w;
+      for (let x = startX; x < CFG.VIEW_W + w; x += w) {
+        ctx.drawImage(img, 0, sy, img.naturalWidth, sh, x, y, w, h);
+      }
+      return true;
+    }
+
+    function drawWallLedgeShadow() {
+      const ledgeY = CFG.WALL_TOP_Y + 4;
+      const grad = ctx.createLinearGradient(0, ledgeY - 6, 0, ledgeY + 26);
+      grad.addColorStop(0, 'rgba(2, 6, 23, 0.34)');
+      grad.addColorStop(1, 'rgba(2, 6, 23, 0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, ledgeY - 6, CFG.VIEW_W, 32);
+    }
+
+    function drawClouds() {
+      const img = assets.bg.clouds;
+      if (!img || !img.complete || img.naturalWidth === 0) return;
+
+      const cw = img.naturalWidth / CFG.CLOUD_COLS;
+      const ch = img.naturalHeight / CFG.CLOUD_ROWS;
+
+      for (const c of activeClouds) {
+        const col = c.frame % CFG.CLOUD_COLS;
+        const row = Math.floor(c.frame / CFG.CLOUD_COLS);
+        ctx.save();
+        ctx.globalAlpha = c.alpha;
+        ctx.drawImage(img, col * cw, row * ch, cw, ch, c.x, c.y, c.drawW, c.drawH);
+        ctx.restore();
+      }
+    }
+
+    function drawRats() {
+      for (const r of rats) {
+        ctx.save();
+        ctx.translate(r.x, r.y);
+        ctx.fillStyle = r.flashTimer > 0 ? '#ef4444' : '#334155';
+        ctx.beginPath();
+        ctx.ellipse(0, -24, 52, 24, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    function pickSprite() {
+      const idleWalkOk = assets.sheets.idleWalk && assets.sheets.idleWalk.naturalWidth > 0;
+      const walkOk = assets.sheets.walk && assets.sheets.walk.naturalWidth > 0;
+      const jumpOk = assets.sheets.jump && assets.sheets.jump.naturalWidth > 0;
+      const defOk = assets.sheets.defense && assets.sheets.defense.naturalWidth > 0;
+
+      if ((cat.mode === 'alarm_loop' || cat.mode === 'alarm_once') && defOk) {
+        return { img: assets.sheets.defense, frame: ALARM_SEQUENCE[cat.alarmStep] };
+      }
+      if (jumpOk) {
+        if (cat.mode === 'crouch_aim') return { img: assets.sheets.jump, frame: 0 };
+        if (cat.mode === 'pounce_leap') return { img: assets.sheets.jump, frame: 1 };
+        if (cat.mode === 'pounce_grab' || cat.mode === 'pounce_land') return { img: assets.sheets.jump, frame: 2 };
+        if (cat.mode === 'jump_up') return { img: assets.sheets.jump, frame: 3 };
+        if (cat.mode === 'jump_dodge') return { img: assets.sheets.jump, frame: 4 };
+        if (cat.mode === 'jump_land') return { img: assets.sheets.jump, frame: 5 };
+      }
+      if (cat.mode === 'walk' && walkOk) {
+        return { img: assets.sheets.walk, frame: WALK_SEQUENCE[Math.floor(walkDistance / CFG.STRIDE_PX) % WALK_SEQUENCE.length] };
+      }
+      if (cat.mode === 'walk_start' && idleWalkOk) {
+        return { img: assets.sheets.idleWalk, frame: 5 };
+      }
+      if (cat.mode === 'attack' && defOk) {
+        return { img: assets.sheets.defense, frame: 1 };
+      }
+      if (idleWalkOk) {
+        return { img: assets.sheets.idleWalk, frame: cat.idleFrame };
+      }
+      return null;
+    }
+
+    function getSheetScale(img) {
+      if (img === assets.sheets.walk) return SHEET_SCALE.walk;
+      if (img === assets.sheets.jump) return SHEET_SCALE.jump;
+      if (img === assets.sheets.defense) return SHEET_SCALE.defense;
+      return SHEET_SCALE.idleWalk;
+    }
+
+    function drawSoftFootprintShadow(x, y, rx, ry, alpha) {
+      if (rx <= 1 || ry <= 1 || alpha <= 0.01) return;
+
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(1, ry / rx);
+
+      const grad = ctx.createRadialGradient(0, 0, rx * 0.08, 0, 0, rx);
+      grad.addColorStop(0, `rgba(0, 0, 0, ${Math.min(0.92, alpha).toFixed(2)})`);
+      grad.addColorStop(0.55, `rgba(0, 0, 0, ${(alpha * 0.52).toFixed(2)})`);
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(0, 0, rx, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawCatShadow() {
+      const air = Math.max(0, CFG.CAT_GROUND_Y - cat.y);
+      const fade = Math.max(0, 1 - air / CFG.SHADOW_FADE_HEIGHT);
+      if (fade <= 0.01) return;
+
+      const dir = cat.facing || 1;
+      const baseY = CFG.CAT_GROUND_Y - 4;
+      const bandTop = baseY - 14;
+      const bandHeight = 18;
+
+      let rx = 86;
+      let ry = 8;
+      let shiftX = -dir * 4;
+      let alpha = 0.56;
+
+      if (cat.mode === 'lie') {
+        rx = 128;
+        ry = 7;
+        shiftX = 0;
+        alpha = 0.48;
+      } else if (cat.mode === 'sit') {
+        rx = 72;
+        ry = 8;
+        shiftX = -dir * 8;
+        alpha = 0.58;
+      } else if (cat.mode === 'stretch') {
+        rx = 108;
+        ry = 8;
+        alpha = 0.52;
+      } else if (cat.mode === 'walk') {
+        const gait = Math.sin(walkDistance / 38);
+        rx = 90 + gait * 5;
+        ry = 8;
+        shiftX = dir * gait * 5;
+        alpha = 0.56;
+      } else if (!cat.onGround) {
+        rx = 70;
+        ry = 6;
+        alpha = 0.46;
+      }
+
+      const scaleAir = 0.45 + 0.55 * fade;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(cat.x - 190, bandTop, 380, bandHeight);
+      ctx.clip();
+
+      drawSoftFootprintShadow(
+        cat.x + shiftX,
+        baseY,
+        rx * scaleAir,
+        ry * scaleAir,
+        alpha * fade
+      );
+      ctx.restore();
+    }
+
+    function drawCat() {
+      drawCatShadow();
+
+      const picked = pickSprite();
+      if (!picked) {
+        const missingIdle = assets.missing.includes(IDLE_SHEET_FILE);
+        ctx.fillStyle = missingIdle ? 'rgba(239, 68, 68, 0.85)' : 'rgba(15, 23, 42, 0.8)';
+        ctx.fillRect(cat.x - 85, cat.y - 110, 170, 56);
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = 'bold 13px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(missingIdle ? `FALTA ${IDLE_SHEET_FILE}` : 'CARREGANDO IDLE...', cat.x, cat.y - 77);
+        return;
+      }
+      drawPicked(picked);
+    }
+
+    function drawPicked(picked) {
+      const { img, frame } = picked;
+      const cw = img.naturalWidth / CFG.CAT_COLS;
+      const ch = img.naturalHeight / CFG.CAT_ROWS;
+      const col = frame % CFG.CAT_COLS;
+      const row = Math.floor(frame / CFG.CAT_COLS);
+      const drawH = CFG.CAT_DRAW_H * getSheetScale(img);
+      const drawW = drawH * (cw / ch);
+
+      const t = lastTs * 0.001;
+      let breathY = 0;
+      let scaleY = 1;
+      if (cat.mode === 'lie') {
+        breathY = Math.sin(t * 1.6) * 1.5;
+        scaleY = 1 + Math.sin(t * 1.6) * 0.012;
+      } else if (cat.mode === 'sit' || cat.mode === 'idle_up') {
+        breathY = Math.sin(t * 2.1) * 1.0;
+      } else if (cat.mode === 'stretch') {
+        breathY = Math.sin(t * 3.0) * 1.2;
+      }
+
+      const bob = cat.mode === 'walk' ? Math.abs(Math.sin(walkDistance / 38)) * -2 : breathY;
+
+      ctx.save();
+      ctx.translate(cat.x, cat.y + bob);
+      ctx.scale(cat.facing, scaleY);
+      ctx.drawImage(img, col * cw, row * ch, cw, ch, -drawW / 2, -drawH + CFG.SPRITE_FOOT_OFFSET, drawW, drawH);
+      ctx.restore();
+
+      if (cat.alertTextTimer > 0) {
+        ctx.fillStyle = '#ef4444';
+        ctx.font = '900 24px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('!', cat.x, cat.y - drawH - 12);
+      }
+    }
+
+    function render() {
+      const { scale, ox, oy } = getViewportTransform();
+      ctx.fillStyle = '#020617';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      ctx.save();
+      ctx.translate(ox, oy);
+      ctx.scale(scale, scale);
+
+      if (assets.bg.sky.complete && assets.bg.sky.naturalWidth > 0) ctx.drawImage(assets.bg.sky, 0, 0, CFG.VIEW_W, CFG.VIEW_H);
+      if (assets.bg.moon.complete && assets.bg.moon.naturalWidth > 0) {
+        ctx.drawImage(assets.bg.moon, CFG.VIEW_W * 0.5 - CFG.MOON_SIZE * 0.5, CFG.MOON_Y, CFG.MOON_SIZE, CFG.MOON_SIZE);
+      }
+      drawClouds();
+
+      drawTiled(assets.bg.cemetery, scrollCemetery, 148, CFG.WALL_TOP_Y - 148 + CFG.CEMETERY_OVERLAP_PX);
+      if (!drawTiled(assets.bg.wall, scrollWall, CFG.WALL_TOP_Y, CFG.VIEW_H - CFG.WALL_TOP_Y + 90, CFG.WALL_TRIM_RATIO, CFG.WALL_WIDTH_SCALE)) {
+        ctx.fillStyle = '#273244';
+        ctx.fillRect(0, CFG.WALL_TOP_Y, CFG.VIEW_W, CFG.VIEW_H - CFG.WALL_TOP_Y);
+      }
+      drawWallLedgeShadow();
+
+      drawRats();
+      drawCat();
+
+      if (assets.missing.length > 0) {
+        ctx.fillStyle = 'rgba(127, 29, 29, 0.85)';
+        ctx.fillRect(16, 16, 650, 28);
+        ctx.fillStyle = '#fecaca';
+        ctx.font = 'bold 13px sans-serif';
+        ctx.fillText('Falha ao carregar: ' + assets.missing.join(', '), 24, 35);
+      }
+      if (fatalError) {
+        ctx.fillStyle = 'rgba(127, 29, 29, 0.92)';
+        ctx.fillRect(16, 50, 760, 28);
+        ctx.fillStyle = '#fef08a';
+        ctx.font = 'bold 13px sans-serif';
+        ctx.fillText('Erro: ' + fatalError, 24, 69);
+      }
+      ctx.restore();
+    }
+
+    function loop(ts) {
+      if (!lastTs) lastTs = ts;
+      const dt = Math.min(0.05, (ts - lastTs) / 1000);
+      lastTs = ts;
+      try {
+        update(dt);
+        render();
+      } catch (err) {
+        fatalError = err && err.message ? err.message : String(err);
+      }
+      requestAnimationFrame(loop);
+    }
+
+    function bindHold(id, key) {
+      const el = document.getElementById(id);
+      const setState = (on) => { input[key] = on; el.classList.toggle('active', on); };
+      el.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        for (const t of e.changedTouches) activeTouches.set(t.identifier, key);
+        setState(true);
+      }, { passive: false });
+      const releaseTouch = (e) => {
+        for (const t of e.changedTouches) {
+          if (activeTouches.get(t.identifier) === key) activeTouches.delete(t.identifier);
+        }
+        setState(Array.from(activeTouches.values()).includes(key));
+      };
+      window.addEventListener('touchend', releaseTouch, { passive: true });
+      window.addEventListener('touchcancel', releaseTouch, { passive: true });
+      el.addEventListener('mousedown', () => setState(true));
+      window.addEventListener('mouseup', () => setState(false));
+    }
+
+    bindHold('btnLeft', 'left');
+    bindHold('btnRight', 'right');
+    bindHold('btnUp', 'up');
+    bindHold('btnDown', 'down');
+
+    btnAttack.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      triggerAttackOrPounce();
+    }, { passive: false });
+    btnAttack.addEventListener('mousedown', triggerAttackOrPounce);
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') input.left = true;
+      if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') input.right = true;
+      if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') input.up = true;
+      if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') input.down = true;
+      if (e.key === 'z' || e.key === 'Z' || e.key === ' ') triggerAttackOrPounce();
+    });
+    window.addEventListener('keyup', (e) => {
+      if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') input.left = false;
+      if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') input.right = false;
+      if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') input.up = false;
+      if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') input.down = false;
+    });
+
+    btnStart.addEventListener('click', startGame);
+    initAssets();
+    resize();
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
