@@ -109,7 +109,16 @@
     const CLOUDS_FILE = 'wallcat_nuvens.png';
     const BIG_RAT_SHEET_FILE = 'big_rat.png';
     const RAT_SHEET_FILE = 'rat.png';
-    const SHOW_AXIS_GUIDES = true;
+    const SHOW_AXIS_GUIDES = false;
+    const TEST_INFINITE_SPECIAL = false;
+    const OWL_GROUND_FINISH = true;
+    const SPECTRAL_FILTER = 'invert(1) hue-rotate(185deg) saturate(0.28) contrast(1.36) brightness(0.52)';
+
+    const FOCUS_THEMES = {
+      normal: { stroke: '#fde047', glow: '#f59e0b', tint: 'rgba(250, 204, 21, 0.14)' },
+      spectral: { stroke: '#d8b4fe', glow: '#a855f7', tint: 'rgba(168, 85, 247, 0.18)' },
+      danger: { stroke: '#fb7185', glow: '#e11d48', tint: 'rgba(225, 29, 72, 0.18)' }
+    };
 
     const CFG = {
       VIEW_W: 1280, VIEW_H: 720,
@@ -123,27 +132,30 @@
       STRIDE_PX: 92, GRAVITY: 1850, JUMP_VY: -760, POUNCE_VY: -520,
       POUNCE_CHAIN_DELAY_SEC: 0.08,
       OFFSCREEN_RECOVERY_SEC: 3.5,
-      AMBUSH_WAIT_SEC: 2.6,
+      AMBUSH_WAIT_SEC: 4.5,
       SMALL_AMBUSH_FLEE_SEC: 2.4,
-      SMALL_FLEE_SPEED: 540,
+      SMALL_FLEE_SPEED: 480,
       AMBUSH_CHASE_WINDOW_SEC: 30,
       CHASE_EXHAUST_WARN_SEC: 5,
       CAT_EXHAUST_REST_SEC: 5.5,
       AMBUSH_CATCHABLE_CHANCE: 0.5,
+      BIG_RAT_CATCHABLE_CHANCE: 0.5,
+      BIG_RAT_FLEE_CHANCE: 0.5,
       AMBUSH_EDGE_OFFSET_MIN: 430,
       AMBUSH_EDGE_OFFSET_MAX: 540,
       PREY_FATIGUE_START_SEC: 3.3,
       PREY_FATIGUE_DURATION_SEC: 4.8,
-      PREY_FATIGUE_MIN_SPEED_RATIO: 0.38,
+      PREY_FATIGUE_MIN_SPEED_RATIO: 0.35,
       WALK_START_DURATION: 0.12, LAND_HOLD_DURATION: 0.18,
       ATTACK_REACH_PX: 115, ATTACK_HIT_COOLDOWN: 0.22, ATTACK_SHAKE_PX: 5,
-      ALARM_RANGE_PX: 340, TRACK_EXIT_RANGE_PX: 260, ALARM_FRAME_SEC: 0.14,
+      ALARM_RANGE_PX: 340, TRACK_EXIT_RANGE_PX: 260, ALARM_FRAME_SEC: 0.08,
       RADAR_VISION_RANGE_PX: 540,
       FIRST_RAT_DELAY_SEC: 3.5,
       NEXT_RAT_DELAY_SEC: 4.5,
       EMPTY_WAVE_CHANCE: 0.22,
       EMPTY_WAVE_EXTRA_DELAY_SEC: 3.5,
-      BIG_RAT_CHANCE: 0.24,
+      BIG_RAT_CHANCE: 0.14,
+      BIG_AMBUSH_CHANCE: 0.22,
       SMALL_RAT_POINTS: 5,
       AMBUSH_FLEE_POINTS: 30,
       BIG_RAT_POINTS: 50,
@@ -156,6 +168,7 @@
       OWL_SPAWN_DELAY_SEC: 2.2,
       OWL_POUNCE_VY_MULT: 1.65,
       OWL_AIR_STEER_VY: 420,
+      OWL_GRAB_DURATION_SEC: 0.10,
       FIREFLY_COUNT: 22,
       CAT_MAX_HP: 5,
       BIG_RAT_MAX_HP: 6,
@@ -174,13 +187,13 @@
     const ALARM_SEQUENCE = [0, 1, 2, 3, 4, 5];
 
     const ATTACK_STEPS = [
-      { frame: 4, duration: 0.08, hit: false },
-      { frame: 2, duration: 0.06, hit: true  },
-      { frame: 1, duration: 0.08, hit: true  },
-      { frame: 0, duration: 0.06, hit: true  },
-      { frame: 3, duration: 0.08, hit: true  },
-      { frame: 5, duration: 0.07, hit: true  },
-      { frame: 4, duration: 0.06, hit: false }
+      { frame: 4, duration: 0.06, hit: false },
+      { frame: 2, duration: 0.05, hit: true  },
+      { frame: 1, duration: 0.05, hit: true  },
+      { frame: 0, duration: 0.05, hit: true  },
+      { frame: 3, duration: 0.05, hit: true  },
+      { frame: 5, duration: 0.05, hit: true  },
+      { frame: 4, duration: 0.04, hit: false }
     ];
 
     const IDLE_TIMELINE = [
@@ -204,13 +217,7 @@
     let escapes = 0;
     let fatalError = '';
 
-    const special = {
-      ambushCaptures: 0,
-      charges: 0,
-      active: false,
-      usedForCurrentPounce: false,
-      ghosts: []
-    };
+    const special = { ambushCaptures: 0, charges: 0, active: false, usedForCurrentPounce: false, ghosts: [], mistOffset: 0 };
 
     const CLOUD_DECK_SIZE = CFG.CLOUD_COLS * CFG.CLOUD_ROWS;
     const CLOUD_LANE_COUNT = 5;
@@ -237,28 +244,22 @@
     const rats = [];
 
     const radar = {
-      active: false,
-      lockedTarget: null,
-      pounceTarget: null,
-      pounceDir: 1,
-      pounceVx: 0,
-      pounceStyle: 'arc',
-      pounceChainCount: 0,
-      holdTimer: 0
+      active: false, lockedTarget: null, pounceTarget: null,
+      pounceDir: 1, pounceVx: 0, pounceStyle: 'arc', pounceChainCount: 0, holdTimer: 0
     };
 
     const cat = {
       x: CAT_ANCHOR_X, y: CFG.CAT_GROUND_Y, vy: 0, facing: 1,
       hp: CFG.CAT_MAX_HP, invulnTimer: 0,
       exhaustTimer: 0, exhaustMaxTimer: CFG.CAT_EXHAUST_REST_SEC,
+      owlComboActive: false, owlComboGrabTimer: 0, owlComboHitDone: false, owlTargetRef: null,
       onGround: true, mode: 'idle_up',
       attackActive: false, attackTimer: 0, attackStep: 0, attackHitCooldown: 0, attackShakeTimer: 0,
       pounceActive: false, pounceChainTimer: 0, pounceLandTimer: 0, jumpLandTimer: 0,
       idleIndex: 0, idleTimer: 0, idleFrame: 0,
       walkStartTimer: 0, wasMoving: false, wasInAttack: false,
       alarmActive: false, alarmTimer: 0, alarmStep: 0, alarmLoop: false, alarmConsumed: false,
-      alarmThreatRef: null,
-      hadThreatLastFrame: false, alertTextTimer: 0
+      alarmThreatRef: null, hadThreatLastFrame: false, alertTextTimer: 0
     };
 
     const assets = { bg: {}, sheets: {}, missing: [] };
@@ -305,72 +306,148 @@
 
     function spawnSpectralGhosts() {
       special.ghosts = [];
-      const count = 7;
-      for (let i = 0; i < count; i++) {
-        const foreground = i >= 5;
+      const mouthTypes = ['scream', 'jaw', 'hollow'];
+      const presets = [
+        { x: 165,  y: 285, scale: 0.34, alpha: 0.22, foreground: false },
+        { x: 470,  y: 262, scale: 0.28, alpha: 0.18, foreground: false },
+        { x: 830,  y: 274, scale: 0.32, alpha: 0.20, foreground: false },
+        { x: 1120, y: 296, scale: 0.36, alpha: 0.24, foreground: false },
+        { x: 255,  y: 382, scale: 0.64, alpha: 0.38, foreground: false },
+        { x: 640,  y: 356, scale: 0.54, alpha: 0.32, foreground: false },
+        { x: 1005, y: 392, scale: 0.68, alpha: 0.40, foreground: false },
+        { x: 115,  y: 525, scale: 1.38, alpha: 0.62, foreground: true },
+        { x: 1165, y: 505, scale: 1.52, alpha: 0.66, foreground: true },
+        { x: 345,  y: 575, scale: 0.96, alpha: 0.42, foreground: true }
+      ];
+
+      presets.forEach((p, i) => {
         special.ghosts.push({
-          x: foreground
-            ? (i % 2 === 0 ? 110 + Math.random() * 140 : CFG.VIEW_W - 110 - Math.random() * 140)
-            : (80 + Math.random() * (CFG.VIEW_W - 160)),
-          y: foreground ? (470 + Math.random() * 110) : (265 + Math.random() * 155),
-          baseY: 0,
-          scale: foreground ? (1.05 + Math.random() * 0.35) : (0.52 + Math.random() * 0.35),
-          alpha: foreground ? (0.42 + Math.random() * 0.16) : (0.28 + Math.random() * 0.22),
+          x: p.x, y: p.y, baseY: p.y,
+          scale: p.scale, alpha: p.alpha,
           phase: Math.random() * Math.PI * 2,
-          driftX: (Math.random() - 0.5) * 18,
-          foreground
+          driftX: (Math.random() - 0.5) * (p.foreground ? 10 : 18),
+          tilt: (Math.random() - 0.5) * 0.22,
+          mouthType: mouthTypes[i % mouthTypes.length],
+          eyeSkew: (Math.random() - 0.5) * 0.32,
+          foreground: p.foreground
         });
-      }
-      for (const g of special.ghosts) g.baseY = g.y;
+      });
     }
 
     function updateSpectralGhosts(dt) {
+      special.mistOffset = (special.mistOffset + dt * 16) % CFG.VIEW_W;
       for (const g of special.ghosts) {
-        g.phase += dt * 1.8;
+        g.phase += dt * (g.foreground ? 1.5 : 2.2);
         g.x += g.driftX * dt;
-        g.y = g.baseY + Math.sin(g.phase) * 14;
+        g.y = g.baseY + Math.sin(g.phase) * (g.foreground ? 9 : 16);
       }
+    }
+
+    function drawGhostMouth(type, pulse) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(3, 7, 18, 0.95)';
+      ctx.strokeStyle = 'rgba(203, 213, 225, 0.52)';
+      ctx.lineWidth = 1.2;
+      if (type === 'scream') {
+        const h = 15 + pulse * 5;
+        ctx.beginPath();
+        ctx.moveTo(0, -1);
+        ctx.bezierCurveTo(11, -1, 13, h * 0.65, 0, h);
+        ctx.bezierCurveTo(-13, h * 0.65, -11, -1, 0, -1);
+        ctx.fill(); ctx.stroke();
+      } else if (type === 'jaw') {
+        ctx.beginPath();
+        ctx.ellipse(0, 7, 10, 8 + pulse * 3, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.ellipse(0, 7, 7, 11 + pulse * 3, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
     }
 
     function drawSpectralGhosts(foregroundOnly) {
       if (!special.active) return;
+      const pulse = Math.max(0, Math.sin(lastTs * 0.006));
       ctx.save();
       for (const g of special.ghosts) {
         if (Boolean(g.foreground) !== foregroundOnly) continue;
         ctx.save();
         ctx.translate(g.x, g.y);
+        ctx.rotate(g.tilt + Math.sin(g.phase * 0.7) * 0.05);
         ctx.scale(g.scale, g.scale);
         ctx.globalAlpha = g.alpha;
 
-        const grad = ctx.createRadialGradient(0, -10, 6, 0, -10, 54);
-        grad.addColorStop(0, 'rgba(224, 242, 254, 0.92)');
-        grad.addColorStop(0.55, 'rgba(186, 230, 253, 0.45)');
-        grad.addColorStop(1, 'rgba(186, 230, 253, 0)');
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.arc(0, -10, 54, 0, Math.PI * 2);
-        ctx.fill();
+        const aura = ctx.createRadialGradient(0, -8, 10, 0, -4, 72);
+        aura.addColorStop(0, 'rgba(15, 23, 42, 0.70)');
+        aura.addColorStop(0.55, 'rgba(59, 7, 100, 0.30)');
+        aura.addColorStop(1, 'rgba(2, 6, 23, 0)');
+        ctx.fillStyle = aura;
+        ctx.beginPath(); ctx.arc(0, -4, 72, 0, Math.PI * 2); ctx.fill();
 
-        ctx.fillStyle = 'rgba(226, 244, 255, 0.72)';
+        const bodyGrad = ctx.createLinearGradient(0, -48, 0, 48);
+        bodyGrad.addColorStop(0, 'rgba(203, 213, 225, 0.76)');
+        bodyGrad.addColorStop(0.55, 'rgba(71, 85, 105, 0.58)');
+        bodyGrad.addColorStop(1, 'rgba(15, 23, 42, 0.04)');
+        ctx.fillStyle = bodyGrad;
         ctx.beginPath();
-        ctx.moveTo(-24, 28);
-        ctx.quadraticCurveTo(-26, -34, 0, -36);
-        ctx.quadraticCurveTo(26, -34, 24, 28);
-        ctx.quadraticCurveTo(12, 18, 0, 30);
-        ctx.quadraticCurveTo(-12, 18, -24, 28);
-        ctx.closePath();
-        ctx.fill();
+        ctx.moveTo(-28, 36); ctx.lineTo(-20, 22); ctx.lineTo(-12, 42); ctx.lineTo(-3, 25);
+        ctx.lineTo(6, 45); ctx.lineTo(15, 24); ctx.lineTo(27, 38);
+        ctx.bezierCurveTo(36, -12, 26, -48, 0, -48);
+        ctx.bezierCurveTo(-26, -48, -36, -12, -28, 36);
+        ctx.closePath(); ctx.fill();
 
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.75)';
-        ctx.beginPath();
-        ctx.ellipse(-7, -14, 3.5, 5, 0, 0, Math.PI * 2);
-        ctx.ellipse(7, -14, 3.5, 5, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.beginPath();
-        ctx.ellipse(0, -3, 4, 5.5, 0, 0, Math.PI * 2);
-        ctx.fill();
+        for (const side of [-1, 1]) {
+          ctx.save();
+          ctx.translate(side * 9.5, -13 + side * g.eyeSkew * 4);
+          ctx.rotate(side * 0.22);
+          ctx.fillStyle = 'rgba(2, 6, 23, 0.94)';
+          ctx.beginPath(); ctx.ellipse(0, 0, 6.8, 8.6, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = g.mouthType === 'scream' ? 'rgba(226, 232, 240, 0.76)' : 'rgba(192, 132, 252, 0.62)';
+          ctx.beginPath(); ctx.arc(0, 1, 2.2, 0, Math.PI * 2); ctx.fill();
+          ctx.restore();
+        }
+        drawGhostMouth(g.mouthType, pulse);
         ctx.restore();
       }
+      ctx.restore();
+    }
+
+    function drawSpectralMist() {
+      if (!special.active) return;
+      ctx.save();
+      const bands = [
+        { y: 315, h: 90, alpha: 0.06, speed: 0.65 },
+        { y: 425, h: 120, alpha: 0.08, speed: 1.0 },
+        { y: 545, h: 150, alpha: 0.07, speed: 1.35 }
+      ];
+      for (const b of bands) {
+        const shift = (special.mistOffset * b.speed) % CFG.VIEW_W;
+        for (let x = -CFG.VIEW_W; x <= CFG.VIEW_W; x += CFG.VIEW_W) {
+          const grad = ctx.createLinearGradient(0, b.y, 0, b.y + b.h);
+          grad.addColorStop(0, 'rgba(203, 213, 225, 0)');
+          grad.addColorStop(0.5, `rgba(203, 213, 225, ${b.alpha})`);
+          grad.addColorStop(1, 'rgba(203, 213, 225, 0)');
+          ctx.fillStyle = grad;
+          ctx.fillRect(x + shift, b.y, CFG.VIEW_W, b.h);
+        }
+      }
+      ctx.restore();
+    }
+
+    function drawSpectralVignette() {
+      if (!special.active) return;
+      ctx.save();
+      const grad = ctx.createRadialGradient(
+        CFG.VIEW_W * 0.5, CFG.VIEW_H * 0.48, CFG.VIEW_W * 0.18,
+        CFG.VIEW_W * 0.5, CFG.VIEW_H * 0.5, CFG.VIEW_W * 0.68
+      );
+      grad.addColorStop(0, 'rgba(2, 6, 23, 0.08)');
+      grad.addColorStop(0.65, 'rgba(9, 13, 30, 0.48)');
+      grad.addColorStop(1, 'rgba(1, 3, 12, 0.86)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, CFG.VIEW_W, CFG.VIEW_H);
       ctx.restore();
     }
 
@@ -487,37 +564,27 @@
       for (const f of fireflies) {
         const wave = Math.sin(f.phase);
         if (wave < -0.2) continue;
-
         const glow = Math.pow(Math.max(0, (wave + 0.2) / 1.2), 1.8) * (0.35 + f.depth * 0.55);
         const haloR = f.radius * 4.2;
-
         const g = ctx.createRadialGradient(f.x, f.y, 0.1, f.x, f.y, haloR);
         g.addColorStop(0, `rgba(254, 249, 195, ${glow.toFixed(2)})`);
         g.addColorStop(0.35, `rgba(190, 242, 100, ${(glow * 0.38).toFixed(2)})`);
         g.addColorStop(1, 'rgba(190, 242, 100, 0)');
-
-        ctx.fillStyle = g;
-        ctx.beginPath();
-        ctx.arc(f.x, f.y, haloR, 0, Math.PI * 2);
-        ctx.fill();
-
+        ctx.fillStyle = g; ctx.beginPath(); ctx.arc(f.x, f.y, haloR, 0, Math.PI * 2); ctx.fill();
         ctx.fillStyle = `rgba(255, 255, 230, ${Math.min(1, glow * 1.15).toFixed(2)})`;
-        ctx.beginPath();
-        ctx.arc(f.x, f.y, f.radius * 0.65, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.beginPath(); ctx.arc(f.x, f.y, f.radius * 0.65, 0, Math.PI * 2); ctx.fill();
       }
       ctx.restore();
     }
 
     function resetIdle() { cat.idleIndex = 0; cat.idleTimer = 0; cat.idleFrame = 0; cat.mode = IDLE_TIMELINE[0].name; }
-    function resetAlarm() {
-      cat.alarmActive = false; cat.alarmTimer = 0; cat.alarmStep = 0; cat.alarmLoop = false;
-    }
+    function resetAlarm() { cat.alarmActive = false; cat.alarmTimer = 0; cat.alarmStep = 0; cat.alarmLoop = false; }
 
     function clearRadarTarget(target) {
       if (radar.lockedTarget === target) { radar.lockedTarget = null; radar.active = false; }
       if (radar.pounceTarget === target) radar.pounceTarget = null;
       if (cat.alarmThreatRef === target) cat.alarmThreatRef = null;
+      if (cat.owlTargetRef === target) cat.owlTargetRef = null;
     }
 
     function isRatInRadarRange(r) {
@@ -528,21 +595,26 @@
       return inScreen && dist <= CFG.RADAR_VISION_RANGE_PX + 160;
     }
 
+    function hasOwlContact(owl) {
+      if (!owl || owl.type !== 'owl' || owl.hp <= 0) return false;
+      const catTop = cat.y - CFG.CAT_DRAW_H * 0.76;
+      const catBottom = cat.y + 8;
+      const catHalfW = 58;
+      const owlTop = owl.y - 34;
+      const owlBottom = owl.y + 34;
+      const owlHalfW = 64;
+      const overlapX = Math.abs(owl.x - cat.x) <= (catHalfW + owlHalfW);
+      const overlapY = catBottom >= owlTop && catTop <= owlBottom;
+      return overlapX && overlapY;
+    }
+
     function acquireRadarTarget(cycleNext = false) {
       const visible = rats.filter(isRatInRadarRange);
-      if (visible.length === 0) {
-        radar.active = false;
-        radar.lockedTarget = null;
-        return null;
-      }
-      const candidates = visible
-        .map((r) => ({ r, dist: Math.hypot(r.x - cat.x, r.y - cat.y) }))
-        .sort((a, b) => a.dist - b.dist);
-
+      if (visible.length === 0) { radar.active = false; radar.lockedTarget = null; return null; }
+      const candidates = visible.map((r) => ({ r, dist: Math.hypot(r.x - cat.x, r.y - cat.y) })).sort((a, b) => a.dist - b.dist);
       if (cycleNext && radar.lockedTarget) {
         const cur = candidates.findIndex((c) => c.r === radar.lockedTarget);
-        const next = candidates[(cur + 1) % candidates.length];
-        radar.lockedTarget = next.r;
+        radar.lockedTarget = candidates[(cur + 1) % candidates.length].r;
       } else {
         const cur = candidates.findIndex((c) => c.r === radar.lockedTarget);
         radar.lockedTarget = (cur >= 0 ? candidates[cur] : candidates[0]).r;
@@ -552,13 +624,37 @@
       return radar.lockedTarget;
     }
 
+    function resolveBigRatAmbushReaction(r) {
+      if (!r || r.type !== 'big' || !r.ambushIdle || r.ambushResolved) return;
+      r.ambushResolved = true;
+      r.ambushIdle = false;
+      r.noticedCat = true;
+      const willFlee = Math.random() < CFG.BIG_RAT_FLEE_CHANCE;
+      if (willFlee) {
+        r.fleeingNoCatch = true;
+        r.catchableFlee = Math.random() < CFG.BIG_RAT_CATCHABLE_CHANCE;
+        r.fleeTimer = CFG.AMBUSH_CHASE_WINDOW_SEC;
+        const fleeDir = r.x >= cat.x ? 1 : -1;
+        r.vx = fleeDir * (CFG.SMALL_FLEE_SPEED * 0.85);
+        r.flashTimer = 0.22;
+        cat.alertTextTimer = 0.45;
+      } else {
+        r.ai = 'camp_attack';
+        r.decisionTimer = 0;
+        r.vx = (cat.x >= r.x ? 1 : -1) * 245;
+        r.flashTimer = 0.24;
+        cat.alertTextTimer = 0.55;
+      }
+    }
+
     function onDownPress() {
       if (state !== 'playing' || cat.exhaustTimer > 0) return;
+      if (cat.alarmActive && !cat.alarmLoop) return;
       radar.pounceChainCount = 0;
       const tgt = acquireRadarTarget(true);
-      if (special.charges > 0 && tgt && !special.active) {
-        special.active = true;
-        special.usedForCurrentPounce = false;
+      if ((TEST_INFINITE_SPECIAL || special.charges > 0) && tgt && !special.active) {
+        if (TEST_INFINITE_SPECIAL) special.charges = CFG.SPECIAL_MAX_CHARGES;
+        special.active = true; special.usedForCurrentPounce = false;
         spawnSpectralGhosts();
       }
     }
@@ -570,26 +666,22 @@
       resetAlarm(); resetIdle();
     }
 
-    function getBackFacingFromCat(x) {
-      return x >= cat.x ? -1 : 1;
-    }
+    function getBackFacingFromCat(x) { return x >= cat.x ? -1 : 1; }
 
     function registerCaptureReward(r) {
       if (!r) return;
-      if (r.type === 'owl') {
-        score += CFG.OWL_POINTS + (r.carryingRat ? CFG.OWL_WITH_RAT_BONUS : 0);
-        return;
-      }
+      if (r.type === 'owl') { score += CFG.OWL_POINTS + (r.carryingRat ? CFG.OWL_WITH_RAT_BONUS : 0); return; }
       if (r.type === 'big') {
         score += CFG.BIG_RAT_POINTS;
+        if (!TEST_INFINITE_SPECIAL && r.fleeingNoCatch && r.catchableFlee) {
+          special.ambushCaptures = 0; special.charges = CFG.SPECIAL_MAX_CHARGES;
+        }
         return;
       }
       if (r.fleeingNoCatch && r.catchableFlee) {
-        score += CFG.AMBUSH_FLEE_POINTS;
-        special.ambushCaptures += 1;
-        if (special.ambushCaptures >= CFG.SPECIAL_UNLOCK_CAPTURES) {
-          special.ambushCaptures = 0;
-          special.charges = CFG.SPECIAL_MAX_CHARGES;
+        score += CFG.AMBUSH_FLEE_POINTS; special.ambushCaptures += 1;
+        if (!TEST_INFINITE_SPECIAL && special.ambushCaptures >= CFG.SPECIAL_UNLOCK_CAPTURES) {
+          special.ambushCaptures = 0; special.charges = CFG.SPECIAL_MAX_CHARGES;
         }
         return;
       }
@@ -600,156 +692,96 @@
       const rawX = ambushIdle ? (cat.x + (offsetX || 210)) : (CFG.VIEW_W + 45 + offsetX);
       const x = ambushIdle ? Math.max(70, Math.min(CFG.VIEW_W - 70, rawX)) : rawX;
       rats.push({
-        type: 'small',
-        ai: ambushIdle ? 'ambush_idle' : 'pass_through',
-        ambushIdle,
-        ambushWaitTimer: CFG.SMALL_AMBUSH_FLEE_SEC,
-        fleeingNoCatch: false,
-        catchableFlee: false,
-        fleeTimer: 0,
-        backFacing: getBackFacingFromCat(x),
-        idleFrame: Math.random() < 0.5 ? 0 : 2,
-        x,
-        y: CFG.CAT_GROUND_Y,
-        vx: ambushIdle ? 0 : (-330 - Math.random() * 50),
+        type: 'small', ai: ambushIdle ? 'ambush_idle' : 'pass_through', ambushIdle,
+        ambushWaitTimer: CFG.SMALL_AMBUSH_FLEE_SEC, fleeingNoCatch: false, catchableFlee: false, fleeTimer: 0,
+        backFacing: getBackFacingFromCat(x), idleFrame: Math.random() < 0.5 ? 0 : 2,
+        x, y: CFG.CAT_GROUND_Y, vx: ambushIdle ? 0 : (-330 - Math.random() * 50),
         hp: 1, maxHp: 1, points: CFG.SMALL_RAT_POINTS,
         attackedCat: false, attackCooldown: 0, decisionTimer: 0, flashTimer: 0,
-        animTimer: Math.random() * 0.4, animFrame: 0, biteAppliedThisClose: false,
-        offscreenTimer: 0, chaseFatigueTimer: 0
+        animTimer: Math.random() * 0.4, animFrame: 0, biteAppliedThisClose: false, offscreenTimer: 0, chaseFatigueTimer: 0
       });
     }
 
     function spawnAmbushRat(type = 'small', offsetX = 460) {
       const isBig = type === 'big';
-      const rawX = cat.x + offsetX;
-      const x = Math.max(70, Math.min(CFG.VIEW_W - 70, rawX));
+      const x = isBig ? (offsetX >= 0 ? CFG.VIEW_W - 95 : 95) : Math.max(70, Math.min(CFG.VIEW_W - 70, cat.x + offsetX));
       rats.push({
-        type,
-        ai: isBig ? 'camp_attack' : 'ambush_idle',
-        ambushIdle: true,
+        type, ai: 'ambush_idle', ambushIdle: true, ambushResolved: false, ambushAlertPlayed: false,
         ambushWaitTimer: isBig ? CFG.AMBUSH_WAIT_SEC : CFG.SMALL_AMBUSH_FLEE_SEC,
-        fleeingNoCatch: false,
-        catchableFlee: false,
-        fleeTimer: 0,
-        backFacing: getBackFacingFromCat(x),
-        idleFrame: 0,
-        noticedCat: false,
-        x,
-        y: CFG.CAT_GROUND_Y,
-        vx: 0,
-        hp: isBig ? CFG.BIG_RAT_MAX_HP : 1,
-        maxHp: isBig ? CFG.BIG_RAT_MAX_HP : 1,
-        points: isBig ? CFG.BIG_RAT_POINTS : CFG.SMALL_RAT_POINTS,
-        attackedCat: false, summonedSmalls: false,
-        attackCooldown: 0, decisionTimer: 0.6,
-        flashTimer: 0, animTimer: 0, animFrame: 0, biteAppliedThisClose: false,
-        offscreenTimer: 0, chaseFatigueTimer: 0
+        fleeingNoCatch: false, catchableFlee: false, bigCatchable: false,
+        fleeTimer: 0, backFacing: getBackFacingFromCat(x), idleFrame: 0, noticedCat: false,
+        x, y: CFG.CAT_GROUND_Y, vx: 0, hp: isBig ? CFG.BIG_RAT_MAX_HP : 1, maxHp: isBig ? CFG.BIG_RAT_MAX_HP : 1,
+        points: isBig ? CFG.BIG_RAT_POINTS : CFG.SMALL_RAT_POINTS, attackedCat: false, summonedSmalls: false,
+        attackCooldown: 0, decisionTimer: 0.6, flashTimer: 0, animTimer: 0, animFrame: 0, biteAppliedThisClose: false, offscreenTimer: 0, chaseFatigueTimer: 0
       });
     }
 
-    function spawnBigRat() {
+    function spawnBigRat(startX = CFG.VIEW_W + 70, moveDir = -1) {
       const roll = Math.random();
-      const ai = roll < 0.35 ? 'flee_and_summon' : (roll < 0.72 ? 'camp_attack' : 'charge_and_exit');
-      const x = CFG.VIEW_W + 70;
+      const ai = roll < 0.28 ? 'flee_and_summon' : (roll < 0.64 ? 'camp_attack' : 'charge_and_exit');
       rats.push({
-        type: 'big', ai,
-        ambushIdle: false, ambushWaitTimer: CFG.AMBUSH_WAIT_SEC, fleeingNoCatch: false, catchableFlee: false, fleeTimer: 0, noticedCat: false,
-        backFacing: getBackFacingFromCat(x),
-        x, y: CFG.CAT_GROUND_Y,
-        vx: -230,
-        hp: ai === 'camp_attack' ? CFG.BIG_RAT_MAX_HP : 3,
-        maxHp: ai === 'camp_attack' ? CFG.BIG_RAT_MAX_HP : 3,
-        points: CFG.BIG_RAT_POINTS,
-        attackedCat: false, summonedSmalls: false,
-        attackCooldown: 0, decisionTimer: 0.6 + Math.random() * 0.7,
-        flashTimer: 0, animTimer: 0, animFrame: 0, biteAppliedThisClose: false,
-        offscreenTimer: 0, chaseFatigueTimer: 0
+        type: 'big', ai, ambushIdle: false, ambushResolved: true, ambushAlertPlayed: true,
+        ambushWaitTimer: CFG.AMBUSH_WAIT_SEC, fleeingNoCatch: false, catchableFlee: false,
+        bigCatchable: false, fleeTimer: 0, noticedCat: false,
+        backFacing: getBackFacingFromCat(startX), x: startX, y: CFG.CAT_GROUND_Y,
+        vx: moveDir * (ai === 'charge_and_exit' ? (335 + Math.random() * 40) : (235 + Math.random() * 35)),
+        hp: ai === 'camp_attack' ? CFG.BIG_RAT_MAX_HP : 3, maxHp: ai === 'camp_attack' ? CFG.BIG_RAT_MAX_HP : 3,
+        points: CFG.BIG_RAT_POINTS, attackedCat: false, summonedSmalls: false,
+        attackCooldown: 0, decisionTimer: 0.6 + Math.random() * 0.7, flashTimer: 0, animTimer: 0, animFrame: 0, biteAppliedThisClose: false, offscreenTimer: 0, chaseFatigueTimer: 0
       });
     }
 
     function spawnOwl() {
       const fromRight = Math.random() < 0.65;
       rats.push({
-        type: 'owl',
-        ai: 'hunt_idle_rat',
-        ambushIdle: false,
-        carryingRat: false,
-        x: fromRight ? CFG.VIEW_W + 80 : -80,
-        y: 235,
-        vx: fromRight ? -190 : 190,
-        hp: CFG.OWL_MAX_HP,
-        maxHp: CFG.OWL_MAX_HP,
-        points: CFG.OWL_POINTS,
+        type: 'owl', ai: 'hunt_idle_rat', ambushIdle: false, carryingRat: false, grabbedByCat: false,
+        x: fromRight ? CFG.VIEW_W + 80 : -80, y: 235, vx: fromRight ? -190 : 190,
+        hp: CFG.OWL_MAX_HP, maxHp: CFG.OWL_MAX_HP, points: CFG.OWL_POINTS,
         attackedCat: false, attackCooldown: 0, decisionTimer: 0, flashTimer: 0,
-        animTimer: 0, animFrame: 0, biteAppliedThisClose: false,
-        offscreenTimer: 0, chaseFatigueTimer: 0
+        animTimer: 0, animFrame: 0, biteAppliedThisClose: false, offscreenTimer: 0, chaseFatigueTimer: 0
       });
     }
 
     function spawnNextWaveEnemy() {
       const travelDir = input.left ? -1 : (input.right ? 1 : (cat.facing || 1));
-
       if (pendingAmbushAfterQuiet) {
         pendingAmbushAfterQuiet = false;
         const dist = CFG.AMBUSH_EDGE_OFFSET_MIN + Math.random() * (CFG.AMBUSH_EDGE_OFFSET_MAX - CFG.AMBUSH_EDGE_OFFSET_MIN);
-        spawnAmbushRat('big', travelDir * dist);
+        spawnAmbushRat(Math.random() < CFG.BIG_AMBUSH_CHANCE ? 'big' : 'small', travelDir * dist);
         return;
       }
-
       if (Math.random() < CFG.EMPTY_WAVE_CHANCE) {
-        pendingAmbushAfterQuiet = true;
-        nextRatTimer = CFG.EMPTY_WAVE_EXTRA_DELAY_SEC;
-        return;
+        pendingAmbushAfterQuiet = true; nextRatTimer = CFG.EMPTY_WAVE_EXTRA_DELAY_SEC; return;
       }
-
       const roll = Math.random();
       const fromOppositeSide = Math.random() < 0.78;
       const spawnFromRight = fromOppositeSide ? (travelDir > 0) : (travelDir < 0);
-      const startX = spawnFromRight ? CFG.VIEW_W + 65 : -65;
+      const startX = spawnFromRight ? CFG.VIEW_W + 70 : -70;
       const moveVx = spawnFromRight ? -1 : 1;
 
       if (roll < CFG.BIG_RAT_CHANCE) {
-        spawnBigRat();
-        const r = rats[rats.length - 1];
-        r.x = startX;
-        r.vx = moveVx * (230 + Math.random() * 45);
-        r.backFacing = getBackFacingFromCat(r.x);
+        spawnBigRat(startX, moveVx);
       } else if (roll < CFG.BIG_RAT_CHANCE + 0.28) {
         const dist = CFG.AMBUSH_EDGE_OFFSET_MIN + Math.random() * (CFG.AMBUSH_EDGE_OFFSET_MAX - CFG.AMBUSH_EDGE_OFFSET_MIN);
-        spawnSmallRat(travelDir * dist, true);
+        spawnAmbushRat(Math.random() < CFG.BIG_AMBUSH_CHANCE ? 'big' : 'small', travelDir * dist);
       } else {
-        spawnSmallRat(0, false);
-        const r = rats[rats.length - 1];
-        r.x = startX;
-        r.vx = moveVx * (325 + Math.random() * 55);
+        spawnSmallRat(0, false); const r = rats[rats.length - 1]; r.x = startX; r.vx = moveVx * (325 + Math.random() * 55);
       }
     }
 
     function startGame() {
-      state = 'playing';
-      rats.length = 0;
-      score = 0; escapes = 0;
-      special.ambushCaptures = 0;
-      special.charges = 0;
-      special.active = false;
-      special.usedForCurrentPounce = false;
-      special.ghosts = [];
-      pendingAmbushAfterQuiet = false;
-      nextRatTimer = CFG.FIRST_RAT_DELAY_SEC;
-      owlCooldownTimer = CFG.OWL_SPAWN_DELAY_SEC;
+      state = 'playing'; rats.length = 0; score = 0; escapes = 0;
+      special.ambushCaptures = 0; special.charges = 0; special.active = false; special.usedForCurrentPounce = false; special.ghosts = []; special.mistOffset = 0;
+      pendingAmbushAfterQuiet = false; nextRatTimer = CFG.FIRST_RAT_DELAY_SEC; owlCooldownTimer = CFG.OWL_SPAWN_DELAY_SEC;
       overlay.classList.add('hidden');
       input.left = input.right = input.up = input.down = input.attack = input.turbo = false;
-      activeTouches.clear();
-      btnTurbo.classList.remove('active');
+      activeTouches.clear(); btnTurbo.classList.remove('active');
       worldVx = walkDistance = 0;
-      radar.active = false; radar.lockedTarget = null; radar.pounceTarget = null;
-      radar.pounceVx = 0; radar.pounceStyle = 'arc'; radar.pounceChainCount = 0; radar.holdTimer = 0;
-
-      cat.x = CAT_ANCHOR_X; cat.y = CFG.CAT_GROUND_Y; cat.vy = 0; cat.facing = 1;
-      cat.hp = CFG.CAT_MAX_HP; cat.invulnTimer = 0;
+      radar.active = false; radar.lockedTarget = null; radar.pounceTarget = null; radar.pounceVx = 0; radar.pounceStyle = 'arc'; radar.pounceChainCount = 0; radar.holdTimer = 0;
+      cat.x = CAT_ANCHOR_X; cat.y = CFG.CAT_GROUND_Y; cat.vy = 0; cat.facing = 1; cat.hp = CFG.CAT_MAX_HP; cat.invulnTimer = 0;
       cat.exhaustTimer = 0; cat.exhaustMaxTimer = CFG.CAT_EXHAUST_REST_SEC;
-      cat.onGround = true; cat.attackActive = false; cat.attackTimer = 0; cat.attackStep = 0;
-      cat.attackHitCooldown = 0; cat.attackShakeTimer = 0;
+      cat.owlComboActive = false; cat.owlComboGrabTimer = 0; cat.owlComboHitDone = false; cat.owlTargetRef = null;
+      cat.onGround = true; cat.attackActive = false; cat.attackTimer = 0; cat.attackStep = 0; cat.attackHitCooldown = 0; cat.attackShakeTimer = 0;
       cat.pounceActive = false; cat.pounceChainTimer = 0; cat.pounceLandTimer = 0; cat.jumpLandTimer = 0;
       cat.walkStartTimer = 0; cat.wasMoving = false; cat.wasInAttack = false;
       cat.alarmConsumed = false; cat.alarmThreatRef = null; cat.hadThreatLastFrame = false; cat.alertTextTimer = 0;
@@ -757,15 +789,12 @@
     }
 
     function launchPounce(preferredTarget = null) {
-      const target = (preferredTarget && isRatInRadarRange(preferredTarget))
-        ? preferredTarget
-        : (radar.lockedTarget && isRatInRadarRange(radar.lockedTarget)
-            ? radar.lockedTarget
-            : acquireRadarTarget(false));
+      const target = (preferredTarget && isRatInRadarRange(preferredTarget)) ? preferredTarget
+        : ((radar.lockedTarget && isRatInRadarRange(radar.lockedTarget)) ? radar.lockedTarget : acquireRadarTarget(false));
 
-      if (special.active && !special.usedForCurrentPounce && special.charges > 0) {
-        special.charges = Math.max(0, special.charges - 1);
-        special.usedForCurrentPounce = true;
+      if (TEST_INFINITE_SPECIAL) special.charges = CFG.SPECIAL_MAX_CHARGES;
+      else if (special.active && !special.usedForCurrentPounce && special.charges > 0) {
+        special.charges = Math.max(0, special.charges - 1); special.usedForCurrentPounce = true;
       }
 
       const dx = target ? (target.x - cat.x) : ((cat.facing || 1) * 200);
@@ -773,35 +802,24 @@
       const isOwl = Boolean(target && target.type === 'owl');
       const isCloseOrIdle = Boolean(target && !isOwl && (target.ambushIdle || absDx <= 185));
 
-      cat.attackActive = false;
-      cat.pounceActive = true;
-      cat.pounceChainTimer = 0;
-      cat.pounceLandTimer = 0;
-      cat.jumpLandTimer = 0;
-      cat.onGround = false;
+      cat.attackActive = false; cat.pounceActive = true;
+      cat.owlComboActive = isOwl; cat.owlComboGrabTimer = 0; cat.owlComboHitDone = false;
+      cat.owlTargetRef = isOwl ? target : null;
+      if (isOwl && target) target.grabbedByCat = false;
 
+      cat.pounceChainTimer = 0; cat.pounceLandTimer = 0; cat.jumpLandTimer = 0; cat.onGround = false;
       radar.pounceStyle = isOwl ? 'owl_fly' : (isCloseOrIdle ? 'drop_slam' : 'arc');
-      cat.vy = isOwl
-        ? CFG.JUMP_VY * CFG.OWL_POUNCE_VY_MULT
-        : (isCloseOrIdle ? CFG.JUMP_VY * 0.86 : CFG.POUNCE_VY);
+      cat.vy = isOwl ? CFG.JUMP_VY * CFG.OWL_POUNCE_VY_MULT : (isCloseOrIdle ? CFG.JUMP_VY * 0.86 : CFG.POUNCE_VY);
 
       const dir = target ? (dx >= 0 ? 1 : -1) : (cat.facing || 1);
-      radar.pounceDir = dir;
-      cat.facing = dir;
-      radar.pounceTarget = target || null;
+      radar.pounceDir = dir; cat.facing = dir; radar.pounceTarget = target || null;
       if (target) radar.lockedTarget = target;
 
-      if (target && target.type === 'big' && !target.noticedCat) {
-        target.noticedCat = true;
-        target.ambushIdle = false;
-        target.ai = Math.random() < 0.65 ? 'camp_attack' : 'flee_and_summon';
-        target.decisionTimer = 0;
+      if (target && target.type === 'big' && target.ambushIdle) {
+        resolveBigRatAmbushReaction(target);
       }
 
-      const chainMult = Math.min(
-        CFG.POUNCE_CHAIN_SPEED_CAP,
-        1 + (radar.pounceChainCount || 0) * CFG.POUNCE_CHAIN_SPEED_BONUS
-      );
+      const chainMult = Math.min(CFG.POUNCE_CHAIN_SPEED_CAP, 1 + (radar.pounceChainCount || 0) * CFG.POUNCE_CHAIN_SPEED_BONUS);
       const maxPounceVx = CFG.POUNCE_SCROLL_SPEED * chainMult;
       const flightTime = Math.max(0.24, (Math.abs(cat.vy) * 2) / CFG.GRAVITY);
       const desiredVx = target ? (dx / flightTime) : (dir * maxPounceVx * 0.55);
@@ -811,105 +829,104 @@
 
     function triggerAttackOrPounce() {
       if (state !== 'playing' || cat.exhaustTimer > 0) return;
+      if (cat.alarmActive && !cat.alarmLoop) return;
       if (cat.pounceActive || cat.pounceLandTimer > 0) return;
-
-      resetAlarm();
-      cat.alarmConsumed = true;
-
-      if (input.down && cat.onGround) {
-        radar.pounceChainCount = 0;
-        launchPounce();
-        return;
-      }
-
+      resetAlarm(); cat.alarmConsumed = true;
+      if (input.down && cat.onGround) { radar.pounceChainCount = 0; launchPounce(); return; }
       if (cat.onGround && !input.up && !cat.attackActive) startAttackCombo();
     }
 
     function finishPounceLanding() {
       const target = radar.pounceTarget;
+      const wasOwlCombo = cat.owlComboHitDone;
       let landedOnTarget = false;
 
       if (target && rats.includes(target) && isRatInRadarRange(target)) {
         const dx = Math.abs(target.x - cat.x);
-        const hitRadius = radar.pounceStyle === 'drop_slam'
-          ? (target.type === 'big' ? 175 : 140)
-          : (target.type === 'owl' ? 165 : (target.type === 'big' ? 150 : 105));
+        const hitRadius = target.fleeingNoCatch ? 175
+          : (radar.pounceStyle === 'drop_slam' ? (target.type === 'big' ? 175 : 140)
+            : (target.type === 'owl' ? 165 : (target.type === 'big' ? 150 : 105)));
+
         if (dx <= hitRadius) {
           landedOnTarget = true;
           cat.facing = target.x >= cat.x ? 1 : -1;
-          startAttackCombo();
-          if (target.type === 'small') {
+
+          if (target.type === 'owl') {
+            target.grabbedByCat = false;
+            target.y = CFG.CAT_GROUND_Y;
+            if (!cat.owlComboHitDone) {
+              target.hp = Math.max(0, target.hp - 2);
+              target.flashTimer = 0.25;
+            }
+            if (target.hp <= 0) {
+              registerCaptureReward(target);
+              clearRadarTarget(target);
+              const idx = rats.indexOf(target);
+              if (idx >= 0) rats.splice(idx, 1);
+            } else if (OWL_GROUND_FINISH) {
+              startAttackCombo();
+              applyAttackHitbox({ hit: true });
+            }
+          } else if (target.type === 'small') {
+            startAttackCombo();
             target.hp = 0;
             registerCaptureReward(target);
             clearRadarTarget(target);
             const idx = rats.indexOf(target);
             if (idx >= 0) rats.splice(idx, 1);
+            applyAttackHitbox({ hit: true });
           } else {
-            if (target.type === 'big') {
-              target.ambushIdle = false;
-              target.ai = 'camp_attack';
-            }
-            target.hp = Math.max(0, target.hp - (target.type === 'owl' ? CFG.OWL_MAX_HP : 3));
+            startAttackCombo();
+            if (target.type === 'big' && target.ambushIdle) resolveBigRatAmbushReaction(target);
+            if (target.type === 'big' && !target.fleeingNoCatch) { target.ambushIdle = false; target.ai = 'camp_attack'; }
+            target.hp = Math.max(0, target.hp - 3);
             if (target.hp <= 0) {
               registerCaptureReward(target);
               clearRadarTarget(target);
               const idx = rats.indexOf(target);
               if (idx >= 0) rats.splice(idx, 1);
             }
+            applyAttackHitbox({ hit: true });
           }
-          applyAttackHitbox({ hit: true });
         }
       }
 
+      if (cat.owlTargetRef && rats.includes(cat.owlTargetRef)) {
+        cat.owlTargetRef.grabbedByCat = false;
+        cat.owlTargetRef.y = Math.min(CFG.CAT_GROUND_Y, cat.owlTargetRef.y);
+      }
+
       special.usedForCurrentPounce = false;
-      if (special.charges <= 0 || !input.down) special.active = false;
+      if (TEST_INFINITE_SPECIAL) special.charges = CFG.SPECIAL_MAX_CHARGES;
+      else if (special.charges <= 0 || !input.down) special.active = false;
 
-      const candidateTarget = (target && rats.includes(target) && isRatInRadarRange(target))
-        ? target
-        : acquireRadarTarget(false);
+      const candidateTarget = (target && rats.includes(target) && isRatInRadarRange(target)) ? target : acquireRadarTarget(false);
+      const canChain = !landedOnTarget && !wasOwlCombo && input.down && input.attack && radar.active && candidateTarget;
 
-      const canChain = !landedOnTarget
-        && input.down
-        && input.attack
-        && radar.active
-        && candidateTarget;
-
-      cat.pounceActive = false;
-      radar.pounceVx = 0;
-      radar.pounceTarget = null;
+      cat.pounceActive = false; cat.owlComboActive = false; cat.owlComboGrabTimer = 0; cat.owlComboHitDone = false; cat.owlTargetRef = null;
+      radar.pounceVx = 0; radar.pounceTarget = null;
 
       if (canChain) {
-        radar.pounceChainCount += 1;
-        radar.lockedTarget = candidateTarget;
-        radar.active = true;
+        radar.pounceChainCount += 1; radar.lockedTarget = candidateTarget; radar.active = true;
         cat.pounceChainTimer = CFG.POUNCE_CHAIN_DELAY_SEC;
         return;
       }
 
-      radar.pounceChainCount = 0;
-      radar.pounceStyle = 'arc';
-      radar.active = input.down;
+      radar.pounceChainCount = 0; radar.pounceStyle = 'arc'; radar.active = input.down;
 
-      if (!landedOnTarget) {
+      if (!landedOnTarget && !wasOwlCombo) {
         cat.pounceLandTimer = CFG.LAND_HOLD_DURATION;
         const threat = findThreatRat();
         if (threat) {
-          cat.facing = threat.x >= cat.x ? 1 : -1;
-          cat.alarmConsumed = false;
-          cat.alarmThreatRef = threat;
-          cat.alarmActive = true;
-          cat.alarmLoop = true;
-          cat.alarmStep = 0;
-          cat.alarmTimer = 0;
+          cat.facing = threat.x >= cat.x ? 1 : -1; cat.alarmConsumed = false; cat.alarmThreatRef = threat;
+          cat.alarmActive = true; cat.alarmLoop = false; cat.alarmStep = 0; cat.alarmTimer = 0;
         }
       }
     }
 
     function damageCat(amount) {
       if (cat.invulnTimer > 0 || !cat.onGround || cat.pounceActive || cat.exhaustTimer > 0) return;
-      cat.hp = Math.max(0, cat.hp - amount);
-      cat.invulnTimer = 0.65;
-      cat.attackShakeTimer = 0.12;
+      cat.hp = Math.max(0, cat.hp - amount); cat.invulnTimer = 0.65; cat.attackShakeTimer = 0.12;
       if (cat.hp <= 0) cat.hp = CFG.CAT_MAX_HP;
     }
 
@@ -921,46 +938,34 @@
         const dx = (r.x - cat.x) * cat.facing;
         const dyMax = r.type === 'owl' ? 210 : 95;
         if (dx > -15 && dx <= CFG.ATTACK_REACH_PX + 20 && Math.abs(cat.y - r.y) <= dyMax) {
-          r.hp -= 1;
-          r.flashTimer = 0.22;
-          if (r.type === 'big') r.vx = cat.facing * 180;
-          hitAny = true;
-          if (r.hp <= 0) {
-            registerCaptureReward(r);
-            clearRadarTarget(r);
-            rats.splice(i, 1);
+          r.hp -= 1; r.flashTimer = 0.22;
+          if (r.type === 'big') {
+            if (r.ambushIdle) resolveBigRatAmbushReaction(r);
+            else if (!r.fleeingNoCatch && r.ai === 'camp_attack') {
+              r.noticedCat = true;
+              r.vx = cat.facing * 180;
+            }
           }
+          hitAny = true;
+          if (r.hp <= 0) { registerCaptureReward(r); clearRadarTarget(r); rats.splice(i, 1); }
         }
       }
-      if (hitAny) {
-        cat.attackHitCooldown = CFG.ATTACK_HIT_COOLDOWN;
-        cat.attackShakeTimer = 0.08;
-      }
+      if (hitAny) { cat.attackHitCooldown = CFG.ATTACK_HIT_COOLDOWN; cat.attackShakeTimer = 0.08; }
     }
 
     function updateAttack(dt) {
       if (cat.attackHitCooldown > 0) cat.attackHitCooldown = Math.max(0, cat.attackHitCooldown - dt);
       if (cat.attackShakeTimer > 0) cat.attackShakeTimer = Math.max(0, cat.attackShakeTimer - dt);
       if (cat.invulnTimer > 0) cat.invulnTimer = Math.max(0, cat.invulnTimer - dt);
-
-      if (!cat.attackActive) {
-        if (cat.wasInAttack) { cat.wasInAttack = false; resetIdle(); }
-        return;
-      }
+      if (!cat.attackActive) { if (cat.wasInAttack) { cat.wasInAttack = false; resetIdle(); } return; }
 
       cat.attackTimer += dt;
       let stepCfg = ATTACK_STEPS[cat.attackStep];
       while (cat.attackActive && cat.attackTimer >= stepCfg.duration) {
-        cat.attackTimer -= stepCfg.duration;
-        cat.attackStep += 1;
+        cat.attackTimer -= stepCfg.duration; cat.attackStep += 1;
         if (cat.attackStep >= ATTACK_STEPS.length) {
-          if (input.attack && cat.onGround && !input.down && !input.up) {
-            cat.attackStep = 0; stepCfg = ATTACK_STEPS[0];
-          } else {
-            cat.attackActive = false; cat.attackTimer = 0; cat.attackStep = 0; cat.wasInAttack = false;
-            resetIdle();
-            return;
-          }
+          if (input.attack && cat.onGround && !input.down && !input.up) { cat.attackStep = 0; stepCfg = ATTACK_STEPS[0]; }
+          else { cat.attackActive = false; cat.attackTimer = 0; cat.attackStep = 0; cat.wasInAttack = false; resetIdle(); return; }
         } else {
           stepCfg = ATTACK_STEPS[cat.attackStep];
         }
@@ -971,15 +976,17 @@
     function updateIdle(dt) {
       cat.idleTimer += dt;
       const step = IDLE_TIMELINE[cat.idleIndex];
-      if (cat.idleTimer >= step.duration) {
-        cat.idleTimer -= step.duration;
-        cat.idleIndex = (cat.idleIndex + 1) % IDLE_TIMELINE.length;
-      }
+      if (cat.idleTimer >= step.duration) { cat.idleTimer -= step.duration; cat.idleIndex = (cat.idleIndex + 1) % IDLE_TIMELINE.length; }
       const cur = IDLE_TIMELINE[cat.idleIndex];
       cat.idleFrame = cur.frame; cat.mode = cur.name;
     }
 
     function updateOwlBehavior(r, dt) {
+      if (r.grabbedByCat) {
+        r.x += (cat.x + cat.facing * 24 - r.x) * Math.min(1, dt * 18);
+        r.y += (cat.y - 24 - r.y) * Math.min(1, dt * 18);
+        return;
+      }
       r.animTimer += dt * 7;
       const prey = rats.find((other) => other !== r && other.type === 'small' && other.ambushIdle && other.hp > 0);
       const targetY = prey ? CFG.CAT_GROUND_Y - 52 : (235 + Math.sin(r.animTimer) * 18);
@@ -1001,42 +1008,27 @@
 
     function updateRats(dt) {
       const freezeAll = special.active;
-
       for (let i = rats.length - 1; i >= 0; i--) {
         const r = rats[i];
         if (!r) continue;
         r.x -= worldVx * dt;
         if (r.attackCooldown > 0) r.attackCooldown = Math.max(0, r.attackCooldown - dt);
         if (r.flashTimer > 0) r.flashTimer = Math.max(0, r.flashTimer - dt);
-
         if (freezeAll) continue;
-
         r.decisionTimer -= dt;
 
         if (r.type === 'owl') {
           updateOwlBehavior(r, dt);
-          r.x += r.vx * dt;
+          if (!r.grabbedByCat) r.x += r.vx * dt;
 
-          if (cat.pounceActive && radar.pounceTarget === r && Math.abs(r.x - cat.x) <= 155 && Math.abs(r.y - cat.y) <= 185) {
-            registerCaptureReward(r);
-            clearRadarTarget(r);
-            rats.splice(i, 1);
-            continue;
-          }
-
-          const outLeft = r.x < -140;
-          const outRight = r.x > CFG.VIEW_W + 140;
-          if ((outLeft || outRight) && r.hp > 0) {
+          const outLeft = r.x < -140, outRight = r.x > CFG.VIEW_W + 140;
+          if ((outLeft || outRight) && r.hp > 0 && !r.grabbedByCat) {
             r.offscreenTimer = (r.offscreenTimer || 0) + dt;
             const chasingWithTurbo = input.turbo && ((outLeft && input.left) || (outRight && input.right));
             if (chasingWithTurbo && r.offscreenTimer < CFG.OFFSCREEN_RECOVERY_SEC) {
-              r.x = outLeft ? -85 : CFG.VIEW_W + 85;
-              r.vx = outLeft ? 210 : -210;
-              r.y = 245;
-              r.offscreenTimer = 0;
+              r.x = outLeft ? -85 : CFG.VIEW_W + 85; r.vx = outLeft ? 210 : -210; r.y = 245; r.offscreenTimer = 0;
             } else if (r.offscreenTimer >= CFG.OFFSCREEN_RECOVERY_SEC) {
-              clearRadarTarget(r);
-              rats.splice(i, 1);
+              clearRadarTarget(r); rats.splice(i, 1);
             }
           } else {
             r.offscreenTimer = 0;
@@ -1047,132 +1039,96 @@
         const rCfg = r.type === 'big' ? BIG_RAT_CFG : SMALL_RAT_CFG;
         const dx = r.x - cat.x;
         const playerDodging = !cat.onGround && !cat.pounceActive;
-        const playerPouncing = cat.pounceActive || cat.pounceLandTimer > 0;
 
         if (r.ambushIdle) {
-          r.vx = 0;
-          r.animFrame = r.idleFrame || 0;
+          r.vx = 0; r.animFrame = r.idleFrame || 0;
           r.ambushWaitTimer = (r.ambushWaitTimer ?? CFG.AMBUSH_WAIT_SEC) - dt;
-
           if (r.type === 'small') {
             const beingAimedOnly = input.down && radar.lockedTarget === r && !cat.pounceActive && !cat.attackActive;
             if (beingAimedOnly && r.ambushWaitTimer <= 0) {
-              r.ambushIdle = false;
-              r.fleeingNoCatch = true;
-              r.catchableFlee = Math.random() < CFG.AMBUSH_CATCHABLE_CHANCE;
-              r.fleeTimer = CFG.AMBUSH_CHASE_WINDOW_SEC;
-              const fleeDir = r.x >= cat.x ? 1 : -1;
-              r.vx = fleeDir * CFG.SMALL_FLEE_SPEED;
-              clearRadarTarget(r);
+              r.ambushIdle = false; r.fleeingNoCatch = true; r.catchableFlee = Math.random() < CFG.AMBUSH_CATCHABLE_CHANCE;
+              r.fleeTimer = CFG.AMBUSH_CHASE_WINDOW_SEC; r.vx = (r.x >= cat.x ? 1 : -1) * CFG.SMALL_FLEE_SPEED;
             }
-          } else {
-            const wokenByPounce = playerPouncing && radar.pounceTarget === r && Math.abs(dx) <= 220;
-            const timedOut = r.ambushWaitTimer <= 0;
-
-            if (r.type === 'big' && (wokenByPounce || timedOut)) {
-              r.ambushIdle = false;
-              r.noticedCat = true;
-              r.decisionTimer = 0;
-              r.ai = timedOut ? (Math.random() < 0.6 ? 'camp_attack' : 'flee_and_summon') : 'camp_attack';
-            }
+          } else if (!r.ambushAlertPlayed) {
+            r.ambushAlertPlayed = true;
+            cat.facing = r.x >= cat.x ? 1 : -1;
+            cat.alarmThreatRef = r;
+            cat.alarmActive = true;
+            cat.alarmLoop = false;
+            cat.alarmStep = 0;
+            cat.alarmTimer = 0;
+            cat.alarmConsumed = false;
           }
         } else {
-          const prevFrame = r.animFrame;
-          r.animTimer += dt;
-          if (r.animTimer >= rCfg.FRAME_SEC) {
-            r.animTimer -= rCfg.FRAME_SEC;
-            r.animFrame = (r.animFrame + 1) % (rCfg.COLS * rCfg.ROWS);
-            if (r.animFrame !== prevFrame) r.biteAppliedThisClose = false;
-          }
+          const prevFrame = r.animFrame; r.animTimer += dt;
+          if (r.animTimer >= rCfg.FRAME_SEC) { r.animTimer -= rCfg.FRAME_SEC; r.animFrame = (r.animFrame + 1) % (rCfg.COLS * rCfg.ROWS); if (r.animFrame !== prevFrame) r.biteAppliedThisClose = false; }
         }
 
-        if (!r.ambushIdle && r.type === 'big') {
-          if (r.ai === 'flee_and_summon' && !r.attackedCat && dx > 0 && dx < 310 && r.decisionTimer <= 0) {
-            r.vx = 305;
-            if (!r.summonedSmalls) { r.summonedSmalls = true; spawnSmallRat(0, false); spawnSmallRat(130, false); }
-          } else if (r.ai === 'charge_and_exit' && !r.attackedCat) {
-            r.vx = dx > 14 ? -325 : -360;
-            if (Math.abs(dx) <= 56 && cat.onGround && r.attackCooldown <= 0 && !playerDodging) {
-              r.attackedCat = true; r.attackCooldown = 1.2; r.flashTimer = 0.35;
+        if (!r.ambushIdle && !r.fleeingNoCatch && r.type === 'big') {
+          if (r.ai === 'flee_and_summon') {
+            r.catchableFlee = false;
+            if (!r.noticedCat && Math.abs(dx) < 340) {
+              r.noticedCat = true;
+              r.vx = (dx >= 0 ? 1 : -1) * 320;
+              if (!r.summonedSmalls) { r.summonedSmalls = true; spawnSmallRat(0, false); spawnSmallRat(130, false); }
+            }
+          } else if (r.ai === 'charge_and_exit') {
+            if (!r.attackedCat && Math.abs(dx) <= 58 && cat.onGround && !playerDodging && r.attackCooldown <= 0) {
+              r.attackedCat = true;
+              r.attackCooldown = 1.2;
+              r.flashTimer = 0.35;
               damageCat(CFG.BIG_RAT_BITE_DAMAGE);
             }
           } else if (r.ai === 'camp_attack') {
-            if (Math.abs(dx) > 90) r.vx = dx > 0 ? -245 : 210;
-            else r.vx = 0;
-            if (Math.abs(dx) <= 88 && cat.onGround && !playerDodging && !cat.attackActive) {
-              if (CFG.BIG_RAT_CLOSE_FRAMES.has(r.animFrame) && !r.biteAppliedThisClose && r.attackCooldown <= 0) {
-                r.biteAppliedThisClose = true; r.attackCooldown = 0.65; r.flashTimer = 0.25;
-                damageCat(CFG.BIG_RAT_BITE_DAMAGE);
-              }
+            if (Math.abs(dx) > 90) r.vx = dx > 0 ? -245 : 210; else r.vx = 0;
+            if (Math.abs(dx) <= 88 && cat.onGround && !playerDodging && !cat.attackActive && CFG.BIG_RAT_CLOSE_FRAMES.has(r.animFrame) && !r.biteAppliedThisClose && r.attackCooldown <= 0) {
+              r.biteAppliedThisClose = true; r.attackCooldown = 0.65; r.flashTimer = 0.25; damageCat(CFG.BIG_RAT_BITE_DAMAGE);
             }
           }
         }
 
         if (r.fleeingNoCatch) {
           r.fleeTimer = (r.fleeTimer ?? CFG.AMBUSH_CHASE_WINDOW_SEC) - dt;
+          const baseSpeed = r.type === 'big' ? CFG.SMALL_FLEE_SPEED * 0.85 : CFG.SMALL_FLEE_SPEED;
+          const dir = r.vx >= 0 ? 1 : -1;
           if (r.catchableFlee) {
             const progress = 1 - Math.max(0, r.fleeTimer) / CFG.AMBUSH_CHASE_WINDOW_SEC;
-            const speedFactor = 1 - progress * (1 - CFG.PREY_FATIGUE_MIN_SPEED_RATIO);
-            const dir = r.vx >= 0 ? 1 : -1;
-            r.vx = dir * Math.max(120, CFG.SMALL_FLEE_SPEED * speedFactor);
+            r.vx = dir * Math.max(120, baseSpeed * (1 - progress * (1 - CFG.PREY_FATIGUE_MIN_SPEED_RATIO)));
           } else {
-            const dir = r.vx >= 0 ? 1 : -1;
-            r.vx = dir * CFG.SMALL_FLEE_SPEED * 1.15;
+            r.vx = dir * baseSpeed * 1.15;
           }
           if (r.fleeTimer <= 0) {
-            cat.exhaustTimer = CFG.CAT_EXHAUST_REST_SEC;
-            cat.exhaustMaxTimer = CFG.CAT_EXHAUST_REST_SEC;
-            cat.attackActive = false;
-            cat.pounceActive = false;
-            cat.wasMoving = false;
-            worldVx = 0;
-            radar.active = false;
-            radar.lockedTarget = null;
-            special.active = false;
-            resetAlarm();
-            clearRadarTarget(r);
-            rats.splice(i, 1);
-            continue;
+            cat.exhaustTimer = CFG.CAT_EXHAUST_REST_SEC; cat.exhaustMaxTimer = CFG.CAT_EXHAUST_REST_SEC;
+            cat.y = CFG.CAT_GROUND_Y; cat.vy = 0; cat.onGround = true; cat.attackActive = false; cat.pounceActive = false;
+            cat.owlComboActive = false; cat.owlComboGrabTimer = 0; cat.owlComboHitDone = false; cat.owlTargetRef = null;
+            cat.wasMoving = false; worldVx = 0; radar.active = false; radar.lockedTarget = null; special.active = false;
+            resetAlarm(); clearRadarTarget(r); rats.splice(i, 1); continue;
           }
         }
 
-        const isTargetedInPounce = radar.active
-          && (radar.lockedTarget === r || radar.pounceTarget === r)
-          && (cat.pounceActive || cat.pounceChainTimer > 0 || (input.down && input.attack));
-
+        const isTargetedInPounce = radar.active && (radar.lockedTarget === r || radar.pounceTarget === r) && (cat.pounceActive || cat.pounceChainTimer > 0 || (input.down && input.attack));
         if (isTargetedInPounce && !r.ambushIdle && !r.fleeingNoCatch) {
           r.chaseFatigueTimer = (r.chaseFatigueTimer || 0) + dt;
-          const t = Math.max(0, (r.chaseFatigueTimer - CFG.PREY_FATIGUE_START_SEC) / CFG.PREY_FATIGUE_DURATION_SEC);
-          const clamped = Math.min(1, t);
-          const speedFactor = 1 - clamped * (1 - CFG.PREY_FATIGUE_MIN_SPEED_RATIO);
+          const clamped = Math.min(1, Math.max(0, (r.chaseFatigueTimer - CFG.PREY_FATIGUE_START_SEC) / CFG.PREY_FATIGUE_DURATION_SEC));
           const minSpeed = r.type === 'big' ? 95 : 120;
-          const targetVx = r.vx * speedFactor;
+          const targetVx = r.vx * (1 - clamped * (1 - CFG.PREY_FATIGUE_MIN_SPEED_RATIO));
           r.vx = Math.abs(targetVx) < minSpeed ? (r.vx >= 0 ? 1 : -1) * minSpeed : targetVx;
         } else {
           r.chaseFatigueTimer = Math.max(0, (r.chaseFatigueTimer || 0) - dt * 1.5);
         }
 
         r.x += r.vx * dt;
-
         const tailMargin = r.type === 'big' ? 75 : 42;
         const escapedRight = r.vx > 0 && r.x > CFG.VIEW_W + tailMargin;
 
         if (r.x < -140 && r.hp > 0) {
-          if (r.fleeingNoCatch && !r.catchableFlee) {
-            clearRadarTarget(r);
-            rats.splice(i, 1);
-            continue;
-          }
+          if (r.fleeingNoCatch && !r.catchableFlee) { clearRadarTarget(r); rats.splice(i, 1); continue; }
           r.offscreenTimer = (r.offscreenTimer || 0) + dt;
           if ((input.left || input.turbo) && r.offscreenTimer < CFG.OFFSCREEN_RECOVERY_SEC) {
-            r.x = -85;
-            r.vx = Math.max(Math.abs(r.vx || 240), 210);
-            r.offscreenTimer = 0;
+            r.x = -85; r.vx = Math.max(Math.abs(r.vx || 240), 210); r.offscreenTimer = 0;
           } else if (r.offscreenTimer >= CFG.OFFSCREEN_RECOVERY_SEC) {
             if (r.type === 'small' && !r.fleeingNoCatch) score += CFG.SMALL_RAT_POINTS;
-            clearRadarTarget(r);
-            rats.splice(i, 1);
-            continue;
+            clearRadarTarget(r); rats.splice(i, 1); continue;
           }
         } else {
           r.offscreenTimer = 0;
@@ -1180,8 +1136,7 @@
 
         if (escapedRight || r.hp <= 0) {
           if (escapedRight && r.hp > 0 && !r.fleeingNoCatch) escapes += 1;
-          clearRadarTarget(r);
-          rats.splice(i, 1);
+          clearRadarTarget(r); rats.splice(i, 1);
         }
       }
     }
@@ -1189,41 +1144,26 @@
     function findThreatRat() {
       return rats.find((r) => {
         if (!r || r.type !== 'big' || r.hp <= 0) return false;
-        const dx = r.x - cat.x;
-        const absDx = Math.abs(dx);
-        if (r.ambushIdle) return absDx <= CFG.ALARM_RANGE_PX;
-        const incomingFromRight = dx > 0 && dx <= CFG.ALARM_RANGE_PX && r.vx <= 0;
-        const exitingLeftAfterAttack = r.attackedCat && dx < 0 && absDx <= CFG.TRACK_EXIT_RANGE_PX && r.vx < 0;
-        return incomingFromRight || exitingLeftAfterAttack;
+        const dx = r.x - cat.x, absDx = Math.abs(dx);
+        if (r.ambushIdle) return !r.ambushAlertPlayed && absDx <= CFG.ALARM_RANGE_PX;
+        return (dx > 0 && dx <= CFG.ALARM_RANGE_PX && r.vx <= 0) || (r.attackedCat && dx < 0 && absDx <= CFG.TRACK_EXIT_RANGE_PX && r.vx < 0);
       }) || null;
     }
 
     function update(dt) {
-      updateClouds(dt);
-      updateFireflies(dt);
+      updateClouds(dt); updateFireflies(dt);
       if (special.active) updateSpectralGhosts(dt);
       if (state !== 'playing') { cat.facing = 1; updateIdle(dt); return; }
 
+      if (TEST_INFINITE_SPECIAL) special.charges = CFG.SPECIAL_MAX_CHARGES;
+
       if (cat.exhaustTimer > 0) {
         cat.exhaustTimer = Math.max(0, cat.exhaustTimer - dt);
-        worldVx = 0;
-        cat.wasMoving = false;
-        cat.attackActive = false;
-        cat.pounceActive = false;
-        radar.active = false;
-        radar.lockedTarget = null;
-        special.active = false;
-        resetAlarm();
-
+        cat.y = CFG.CAT_GROUND_Y; cat.vy = 0; cat.onGround = true; worldVx = 0; cat.wasMoving = false;
+        cat.attackActive = false; cat.pounceActive = false; cat.owlComboActive = false; cat.owlComboGrabTimer = 0; cat.owlComboHitDone = false; cat.owlTargetRef = null;
+        radar.active = false; radar.lockedTarget = null; special.active = false; resetAlarm();
         const progress = 1 - cat.exhaustTimer / cat.exhaustMaxTimer;
-        if (progress < 0.35) {
-          cat.mode = 'sit';
-          cat.idleFrame = 2;
-        } else {
-          cat.mode = 'lie';
-          cat.idleFrame = 3;
-        }
-
+        if (progress < 0.35) { cat.mode = 'sit'; cat.idleFrame = 2; } else { cat.mode = 'lie'; cat.idleFrame = 3; }
         if (cat.exhaustTimer === 0) resetIdle();
         return;
       }
@@ -1231,41 +1171,29 @@
       if (!input.down && !input.attack) radar.pounceChainCount = 0;
       if (radar.holdTimer > 0) radar.holdTimer = Math.max(0, radar.holdTimer - dt);
 
-      if (cat.pounceChainTimer > 0) {
+      const ambushAlertLocked = cat.alarmActive && !cat.alarmLoop;
+
+      if (cat.pounceChainTimer > 0 && !ambushAlertLocked) {
         cat.pounceChainTimer = Math.max(0, cat.pounceChainTimer - dt);
-        if (cat.pounceChainTimer === 0 && input.down && input.attack && cat.onGround) {
-          launchPounce(radar.lockedTarget);
-        }
+        if (cat.pounceChainTimer === 0 && input.down && input.attack && cat.onGround) launchPounce(radar.lockedTarget);
       }
 
-      if (input.down && cat.onGround && !cat.pounceActive) {
+      if (input.down && cat.onGround && !cat.pounceActive && !ambushAlertLocked) {
         if (!radar.lockedTarget || !isRatInRadarRange(radar.lockedTarget)) acquireRadarTarget(false);
         radar.active = Boolean(radar.lockedTarget);
-        if (special.charges > 0 && radar.lockedTarget && !special.active) {
-          special.active = true;
-          special.usedForCurrentPounce = false;
-          spawnSpectralGhosts();
+        if ((TEST_INFINITE_SPECIAL || special.charges > 0) && radar.lockedTarget && !special.active) {
+          if (TEST_INFINITE_SPECIAL) special.charges = CFG.SPECIAL_MAX_CHARGES;
+          special.active = true; special.usedForCurrentPounce = false; spawnSpectralGhosts();
         }
       } else if (!cat.pounceActive) {
-        radar.active = false;
-        special.active = false;
+        radar.active = false; special.active = false;
         if (!input.down && radar.holdTimer <= 0) radar.lockedTarget = null;
       }
 
       const hasIdleSmall = rats.some((r) => r.type === 'small' && r.ambushIdle && r.hp > 0);
       const hasOwl = rats.some((r) => r.type === 'owl' && r.hp > 0);
-      if (hasIdleSmall && !hasOwl) {
-        owlCooldownTimer -= dt;
-        if (owlCooldownTimer <= 0) {
-          spawnOwl();
-          owlCooldownTimer = 7.5;
-        }
-      }
-
-      if (rats.length === 0) {
-        nextRatTimer -= dt;
-        if (nextRatTimer <= 0) { spawnNextWaveEnemy(); nextRatTimer = CFG.NEXT_RAT_DELAY_SEC; }
-      }
+      if (hasIdleSmall && !hasOwl) { owlCooldownTimer -= dt; if (owlCooldownTimer <= 0) { spawnOwl(); owlCooldownTimer = 7.5; } }
+      if (rats.length === 0) { nextRatTimer -= dt; if (nextRatTimer <= 0) { spawnNextWaveEnemy(); nextRatTimer = CFG.NEXT_RAT_DELAY_SEC; } }
 
       const hadLanding = cat.pounceLandTimer > 0 || cat.jumpLandTimer > 0;
       if (cat.pounceLandTimer > 0) cat.pounceLandTimer = Math.max(0, cat.pounceLandTimer - dt);
@@ -1273,40 +1201,34 @@
       if (hadLanding && cat.pounceLandTimer === 0 && cat.jumpLandTimer === 0) resetIdle();
 
       updateAttack(dt);
-
       if (cat.walkStartTimer > 0) cat.walkStartTimer = Math.max(0, cat.walkStartTimer - dt);
       if (cat.alertTextTimer > 0) cat.alertTextTimer = Math.max(0, cat.alertTextTimer - dt);
 
       const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
       const isLanding = cat.pounceLandTimer > 0 || cat.jumpLandTimer > 0 || cat.pounceChainTimer > 0;
-      const canMove = cat.onGround && !input.down && !cat.pounceActive && !isLanding && !cat.attackActive;
+      const canMove = cat.onGround && !input.down && !cat.pounceActive && !isLanding && !cat.attackActive && !ambushAlertLocked;
       const wasWalking = canMove && dir !== 0;
 
       if (cat.pounceActive) {
         if (radar.pounceStyle === 'owl_fly') {
           const owl = radar.pounceTarget;
           if (owl && rats.includes(owl) && owl.type === 'owl' && owl.hp > 0) {
-            const dx = owl.x - cat.x;
-            const dy = owl.y - cat.y;
+            const dx = owl.x - cat.x, dy = owl.y - cat.y;
             const owlDir = dx >= 0 ? 1 : -1;
-            cat.facing = owlDir;
-            radar.pounceDir = owlDir;
-            radar.pounceVx = Math.max(-CFG.POUNCE_SCROLL_SPEED * 1.25, Math.min(CFG.POUNCE_SCROLL_SPEED * 1.25, dx * 3.4));
-            if (dy < -25 && cat.vy > -CFG.OWL_AIR_STEER_VY) {
-              cat.vy -= CFG.GRAVITY * dt * 0.82;
-            }
+            cat.facing = owlDir; radar.pounceDir = owlDir;
+            radar.pounceVx = owl.grabbedByCat ? 0 : Math.max(-CFG.POUNCE_SCROLL_SPEED * 1.25, Math.min(CFG.POUNCE_SCROLL_SPEED * 1.25, dx * 3.4));
+            if (!owl.grabbedByCat && dy < -25 && cat.vy > -CFG.OWL_AIR_STEER_VY) cat.vy -= CFG.GRAVITY * dt * 0.82;
           }
         } else {
           cat.facing = radar.pounceDir || cat.facing;
         }
-        worldVx = radar.pounceVx || (cat.facing * CFG.POUNCE_SCROLL_SPEED);
+        worldVx = radar.pounceVx || 0;
         cat.wasMoving = false;
       } else if (wasWalking) {
         cat.facing = dir;
         if (!cat.wasMoving) cat.walkStartTimer = CFG.WALK_START_DURATION;
         cat.wasMoving = true;
-        const turboMult = input.turbo ? CFG.CAT_TURBO_MULT : 1;
-        worldVx = dir * CFG.MOVE_SPEED * turboMult;
+        worldVx = dir * CFG.MOVE_SPEED * (input.turbo ? CFG.CAT_TURBO_MULT : 1);
       } else {
         if (cat.wasMoving) resetIdle();
         cat.wasMoving = false; cat.walkStartTimer = 0; worldVx = 0;
@@ -1318,58 +1240,76 @@
       }
 
       if (!cat.onGround) {
-        cat.vy += CFG.GRAVITY * dt;
-        cat.y += cat.vy * dt;
+        if (cat.owlComboActive && radar.pounceTarget && rats.includes(radar.pounceTarget)) {
+          const owl = radar.pounceTarget;
+          cat.facing = owl.x >= cat.x ? 1 : -1;
+
+          if (!cat.owlComboHitDone && hasOwlContact(owl)) {
+            cat.owlComboHitDone = true;
+            cat.owlComboGrabTimer = CFG.OWL_GRAB_DURATION_SEC;
+            cat.vy = 240;
+            radar.pounceVx = 0;
+            owl.grabbedByCat = true;
+            owl.hp = Math.max(0, owl.hp - 2);
+            owl.flashTimer = 0.25;
+            if (owl.hp <= 0 && !OWL_GROUND_FINISH) {
+              registerCaptureReward(owl);
+              clearRadarTarget(owl);
+              const oIdx = rats.indexOf(owl);
+              if (oIdx >= 0) rats.splice(oIdx, 1);
+            }
+          }
+        }
+
+        if (cat.owlComboGrabTimer > 0) {
+          cat.owlComboGrabTimer = Math.max(0, cat.owlComboGrabTimer - dt);
+          worldVx = 0;
+        } else {
+          cat.vy += CFG.GRAVITY * dt;
+          cat.y += cat.vy * dt;
+        }
 
         if (cat.y >= CFG.CAT_GROUND_Y) {
           cat.y = CFG.CAT_GROUND_Y; cat.vy = 0; cat.onGround = true;
           if (cat.pounceActive) finishPounceLanding();
-          else { cat.jumpLandTimer = CFG.LAND_HOLD_DURATION; resetIdle(); }
+          else {
+            cat.owlComboActive = false; cat.owlComboGrabTimer = 0; cat.owlComboHitDone = false; cat.owlTargetRef = null;
+            cat.jumpLandTimer = CFG.LAND_HOLD_DURATION; resetIdle();
+          }
         }
       }
 
       const threat = findThreatRat();
-      if (!threat || (cat.alarmThreatRef && cat.alarmThreatRef !== threat && !rats.includes(cat.alarmThreatRef))) {
-        if (cat.hadThreatLastFrame || cat.alarmActive || cat.alarmConsumed) {
+      if (!cat.alarmActive && (!threat || (cat.alarmThreatRef && cat.alarmThreatRef !== threat && !rats.includes(cat.alarmThreatRef)))) {
+        if (cat.hadThreatLastFrame || cat.alarmConsumed) {
           resetAlarm(); cat.alarmConsumed = false; cat.alarmThreatRef = null;
           if (cat.onGround && !wasWalking && !cat.attackActive && !input.left && !input.right) cat.facing = 1;
           resetIdle();
         }
         cat.hadThreatLastFrame = false;
-      } else {
-        if (cat.alarmThreatRef !== threat) {
-          cat.alarmThreatRef = threat;
-          cat.alarmConsumed = false;
-        }
+      } else if (threat && !cat.alarmActive && !cat.alarmConsumed) {
+        if (cat.alarmThreatRef !== threat) { cat.alarmThreatRef = threat; cat.alarmConsumed = false; }
         cat.hadThreatLastFrame = true; cat.alertTextTimer = 0.45;
-        if (threat.attackedCat && threat.x < cat.x && threat.vx < 0) cat.facing = -1;
-        else if (threat.x > cat.x && cat.onGround && !wasWalking && !cat.attackActive && !input.left && !input.right) cat.facing = 1;
-
-        if (cat.onGround && !cat.pounceActive && !isLanding && !cat.attackActive && !cat.alarmConsumed) {
-          if (input.attack) {
-            resetAlarm(); cat.alarmConsumed = true;
-          } else if (!cat.alarmActive) {
-            cat.alarmActive = true; cat.alarmStep = 0; cat.alarmTimer = 0;
-            cat.alarmLoop = !wasWalking;
-          } else {
-            cat.alarmTimer += dt;
-            if (cat.alarmTimer >= CFG.ALARM_FRAME_SEC) {
-              cat.alarmTimer -= CFG.ALARM_FRAME_SEC;
-              const nextStep = cat.alarmStep + 1;
-              if (nextStep >= ALARM_SEQUENCE.length) {
-                if (cat.alarmLoop) {
-                  cat.alarmStep = 0;
-                } else {
-                  resetAlarm();
-                  cat.alarmConsumed = true;
-                }
-              } else {
-                cat.alarmStep = nextStep;
-              }
-            }
-          }
-          if (cat.alarmActive && !wasWalking) { worldVx = 0; cat.wasMoving = false; }
+        cat.facing = threat.x >= cat.x ? 1 : -1;
+        if (cat.onGround && !cat.pounceActive && !isLanding && !cat.attackActive) {
+          cat.alarmActive = true; cat.alarmStep = 0; cat.alarmTimer = 0; cat.alarmLoop = false;
         }
+      }
+
+      if (cat.alarmActive) {
+        cat.alarmTimer += dt;
+        if (cat.alarmTimer >= CFG.ALARM_FRAME_SEC) {
+          cat.alarmTimer -= CFG.ALARM_FRAME_SEC;
+          const nextStep = cat.alarmStep + 1;
+          if (nextStep >= ALARM_SEQUENCE.length) {
+            if (cat.alarmLoop) cat.alarmStep = 0;
+            else { resetAlarm(); cat.alarmConsumed = true; }
+          } else {
+            cat.alarmStep = nextStep;
+          }
+        }
+        worldVx = 0;
+        cat.wasMoving = false;
       }
 
       updateRats(dt);
@@ -1377,12 +1317,12 @@
       const shake = cat.attackShakeTimer > 0 ? (Math.random() * 2 - 1) * CFG.ATTACK_SHAKE_PX : 0;
       scrollWall -= worldVx * dt + shake;
       scrollCemetery -= worldVx * 0.42 * dt;
-      if (Math.abs(worldVx) > 0 && cat.onGround && !cat.pounceActive && !cat.alarmActive) {
-        walkDistance += Math.abs(worldVx) * (input.turbo ? 1.2 : 1) * dt;
-      }
+      if (Math.abs(worldVx) > 0 && cat.onGround && !cat.pounceActive && !cat.alarmActive) walkDistance += Math.abs(worldVx) * (input.turbo ? 1.2 : 1) * dt;
 
-      if (!cat.onGround) cat.mode = cat.pounceActive ? (cat.vy < 0 ? 'pounce_leap' : 'pounce_grab') : (cat.vy < 0 ? 'jump_up' : 'jump_dodge');
-      else if (cat.pounceChainTimer > 0) cat.mode = 'crouch_aim';
+      if (!cat.onGround) {
+        if (cat.owlComboGrabTimer > 0) cat.mode = 'owl_claw_attack';
+        else cat.mode = cat.pounceActive ? (cat.vy < 0 ? 'pounce_leap' : 'pounce_grab') : (cat.vy < 0 ? 'jump_up' : 'jump_dodge');
+      } else if (cat.pounceChainTimer > 0) cat.mode = 'crouch_aim';
       else if (cat.pounceLandTimer > 0) cat.mode = 'pounce_land';
       else if (cat.jumpLandTimer > 0) cat.mode = 'jump_land';
       else if (cat.attackActive) cat.mode = 'attack';
@@ -1405,10 +1345,8 @@
     function drawWallLedgeShadow() {
       const ledgeY = CFG.WALL_TOP_Y + 4;
       const grad = ctx.createLinearGradient(0, ledgeY - 6, 0, ledgeY + 26);
-      grad.addColorStop(0, 'rgba(2, 6, 23, 0.34)');
-      grad.addColorStop(1, 'rgba(2, 6, 23, 0)');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, ledgeY - 6, CFG.VIEW_W, 32);
+      grad.addColorStop(0, 'rgba(2, 6, 23, 0.34)'); grad.addColorStop(1, 'rgba(2, 6, 23, 0)');
+      ctx.fillStyle = grad; ctx.fillRect(0, ledgeY - 6, CFG.VIEW_W, 32);
     }
 
     function drawClouds() {
@@ -1423,49 +1361,49 @@
       }
     }
 
+    function drawFocusRing(target, mode = 'normal') {
+      if (!target || !rats.includes(target) || !isRatInRadarRange(target)) return;
+      const theme = FOCUS_THEMES[mode] || FOCUS_THEMES.normal;
+      const isOwl = target.type === 'owl', isBig = target.type === 'big';
+      const centerY = isOwl ? target.y : (target.y - (isBig ? 116 : 58));
+      const rx = isOwl ? 76 : (isBig ? 86 : 54), ry = isOwl ? 44 : (isBig ? 64 : 38);
+      const isFleeChase = Boolean(target.fleeingNoCatch && target.fleeTimer > 0);
+      const isCatchableChase = isFleeChase && target.catchableFlee;
+      const ratio = isFleeChase ? Math.max(0, target.fleeTimer / CFG.AMBUSH_CHASE_WINDOW_SEC) : 1;
+      const t = lastTs * 0.001;
+      const osc = 1 + Math.sin(t * 7.2) * 0.065, outerOsc = 1 + Math.cos(t * 5.1) * 0.09;
+      const scaleFactor = (isFleeChase && !isCatchableChase) ? (0.55 + 0.75 * ratio) : 1;
+
+      ctx.save();
+      ctx.globalAlpha = (isFleeChase && !isCatchableChase) ? Math.max(0.22, ratio) : 1;
+      ctx.translate(target.x, centerY);
+      ctx.fillStyle = theme.tint; ctx.beginPath(); ctx.ellipse(0, 0, rx * osc * scaleFactor, ry * osc * scaleFactor, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = theme.stroke; ctx.lineWidth = mode === 'spectral' ? 3.4 : 2.8; ctx.shadowColor = theme.glow; ctx.shadowBlur = mode === 'spectral' ? 18 : 10;
+      ctx.beginPath(); ctx.ellipse(0, 0, rx * osc * scaleFactor, ry * osc * scaleFactor, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.save(); ctx.setLineDash([12, 9]); ctx.lineDashOffset = -t * 36; ctx.globalAlpha *= 0.65; ctx.lineWidth = 1.8;
+      ctx.beginPath(); ctx.ellipse(0, 0, rx * 1.13 * outerOsc * scaleFactor, ry * 1.13 * outerOsc * scaleFactor, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.restore(); ctx.restore();
+    }
+
     function drawRadarReticle() {
       const t = radar.lockedTarget;
       if (!radar.active || !t || !rats.includes(t) || !isRatInRadarRange(t)) return;
-      const rY = t.type === 'owl' ? t.y : (t.y - (t.type === 'big' ? 110 : 40));
-      const baseRad = t.type === 'owl' ? 48 : (t.type === 'big' ? 54 : 34);
-      const isChase = Boolean(t.fleeingNoCatch && t.fleeTimer > 0);
-      const ratio = isChase ? Math.max(0, t.fleeTimer / CFG.AMBUSH_CHASE_WINDOW_SEC) : 1;
-      const pulse = 1 + Math.sin(lastTs * 0.009) * 0.08;
-      const rad = isChase ? baseRad * (0.45 + 0.85 * ratio) : baseRad;
-
-      ctx.save();
-      ctx.globalAlpha = isChase ? Math.max(0.15, ratio) : 1;
-      ctx.translate(t.x, rY);
-      ctx.strokeStyle = (isChase && t.fleeTimer <= CFG.CHASE_EXHAUST_WARN_SEC) ? '#fb7185' : '#fde047';
-      ctx.lineWidth = special.active ? 3.5 : 3;
-      ctx.shadowColor = '#facc15';
-      ctx.shadowBlur = special.active ? 16 : 6;
-      ctx.scale(special.active ? pulse * 1.25 : pulse, special.active ? pulse * 0.55 : pulse);
-      ctx.beginPath();
-      ctx.arc(0, 0, rad, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
+      const isFleeChase = Boolean(t.fleeingNoCatch && t.fleeTimer > 0);
+      const isDanger = isFleeChase && !t.catchableFlee && t.fleeTimer <= CFG.CHASE_EXHAUST_WARN_SEC;
+      drawFocusRing(t, isDanger ? 'danger' : (special.active ? 'spectral' : 'normal'));
     }
 
     function drawOwl(r) {
-      ctx.save();
-      ctx.translate(r.x, r.y);
-      ctx.scale(r.vx >= 0 ? 1 : -1, 1);
-      const wingFlap = Math.sin(r.animTimer * 1.8) * 18;
+      ctx.save(); ctx.translate(r.x, r.y); ctx.scale(r.vx >= 0 ? 1 : -1, 1);
+      const wingFlap = r.grabbedByCat ? 22 : Math.sin(r.animTimer * 1.8) * 18;
       if (r.flashTimer > 0) ctx.filter = 'brightness(1.7)';
       ctx.fillStyle = '#475569';
       ctx.beginPath(); ctx.moveTo(-8, -4); ctx.quadraticCurveTo(-48, -28 + wingFlap, -72, -6 + wingFlap); ctx.lineTo(-10, 10); ctx.closePath(); ctx.fill();
       ctx.beginPath(); ctx.moveTo(8, -4); ctx.quadraticCurveTo(48, -28 + wingFlap, 72, -6 + wingFlap); ctx.lineTo(10, 10); ctx.closePath(); ctx.fill();
-      ctx.fillStyle = '#1e293b';
-      ctx.beginPath(); ctx.ellipse(0, 0, 22, 26, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#facc15';
-      ctx.beginPath(); ctx.arc(8, -10, 4.5, 0, Math.PI * 2); ctx.fill();
-      ctx.beginPath(); ctx.arc(-4, -10, 4.5, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#0f172a';
-      ctx.beginPath(); ctx.arc(8, -10, 2, 0, Math.PI * 2); ctx.fill();
-      ctx.beginPath(); ctx.arc(-4, -10, 2, 0, Math.PI * 2); ctx.fill();
-      ctx.filter = 'none';
-      ctx.restore();
+      ctx.fillStyle = '#1e293b'; ctx.beginPath(); ctx.ellipse(0, 0, 22, 26, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#facc15'; ctx.beginPath(); ctx.arc(8, -10, 4.5, 0, Math.PI * 2); ctx.arc(-4, -10, 4.5, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#0f172a'; ctx.beginPath(); ctx.arc(8, -10, 2, 0, Math.PI * 2); ctx.arc(-4, -10, 2, 0, Math.PI * 2); ctx.fill();
+      ctx.filter = 'none'; ctx.restore();
     }
 
     function drawRats() {
@@ -1474,31 +1412,25 @@
 
       for (const r of rats) {
         if (r.type === 'owl') { drawOwl(r); continue; }
-        const isBig = r.type === 'big';
-        const img = isBig ? bigImg : smallImg, ok = isBig ? bigOk : smallOk, cfg = isBig ? BIG_RAT_CFG : SMALL_RAT_CFG;
+        const isBig = r.type === 'big', img = isBig ? bigImg : smallImg, ok = isBig ? bigOk : smallOk, cfg = isBig ? BIG_RAT_CFG : SMALL_RAT_CFG;
         ctx.save(); ctx.translate(r.x, r.y);
         if (ok) {
           const cw = img.naturalWidth / cfg.COLS, ch = img.naturalHeight / cfg.ROWS;
           const frame = (r.animFrame || 0) % (cfg.COLS * cfg.ROWS);
           const col = frame % cfg.COLS, row = Math.floor(frame / cfg.COLS);
           const drawH = cfg.DRAW_H, drawW = drawH * (cw / ch);
-
           if (r.ambushIdle) {
             const breath = Math.sin(lastTs * 0.003 + r.x * 0.02);
-            const backDir = r.backFacing || getBackFacingFromCat(r.x);
-            ctx.translate(0, breath * 1.6);
-            ctx.scale(backDir, 1 + breath * 0.015);
+            ctx.translate(0, breath * 1.6); ctx.scale(r.backFacing || getBackFacingFromCat(r.x), 1 + breath * 0.015);
           } else {
             ctx.scale(r.vx > 0 ? -1 : 1, 1);
           }
-
           if (r.flashTimer > 0) ctx.filter = 'brightness(1.6) saturate(1.8)';
           ctx.drawImage(img, col * cw, row * ch, cw, ch, -drawW / 2, -drawH + cfg.FOOT_OFFSET + (cfg.Y_OFFSET || 0), drawW, drawH);
           ctx.filter = 'none';
         } else {
           const rx = isBig ? 52 : 28, ry = isBig ? 24 : 14;
-          ctx.fillStyle = r.flashTimer > 0 ? '#ef4444' : '#334155';
-          ctx.beginPath(); ctx.ellipse(0, -ry, rx, ry, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = r.flashTimer > 0 ? '#ef4444' : '#334155'; ctx.beginPath(); ctx.ellipse(0, -ry, rx, ry, 0, 0, Math.PI * 2); ctx.fill();
         }
         ctx.restore();
       }
@@ -1513,24 +1445,18 @@
       const attackOk = assets.sheets.attack2 && assets.sheets.attack2.naturalWidth > 0;
 
       if (cat.mode === 'alarm_loop' && defOk) return { img: assets.sheets.defense, frame: ALARM_SEQUENCE[cat.alarmStep] };
+      if (cat.mode === 'owl_claw_attack') return attackOk ? { img: assets.sheets.attack2, frame: 0 } : (jumpOk ? { img: assets.sheets.jump, frame: 1 } : null);
       if (jumpOk) {
         if (cat.mode === 'crouch_aim') return { img: assets.sheets.jump, frame: 0 };
-        if (cat.mode === 'pounce_leap') {
-          return { img: assets.sheets.jump, frame: radar.pounceStyle === 'drop_slam' ? 3 : 1 };
-        }
-        if (cat.mode === 'pounce_grab' || cat.mode === 'pounce_land') {
-          return { img: assets.sheets.jump, frame: radar.pounceStyle === 'drop_slam' ? 4 : 2 };
-        }
+        if (cat.mode === 'pounce_leap') return { img: assets.sheets.jump, frame: radar.pounceStyle === 'drop_slam' ? 3 : 1 };
+        if (cat.mode === 'pounce_grab' || cat.mode === 'pounce_land') return { img: assets.sheets.jump, frame: radar.pounceStyle === 'drop_slam' ? 4 : 2 };
         if (cat.mode === 'jump_up') return { img: assets.sheets.jump, frame: 3 };
         if (cat.mode === 'jump_dodge') return { img: assets.sheets.jump, frame: 4 };
         if (cat.mode === 'jump_land') return { img: assets.sheets.jump, frame: 5 };
       }
       if (cat.mode === 'walk' && walkOk) return { img: assets.sheets.walk, frame: WALK_SEQUENCE[Math.floor(walkDistance / CFG.STRIDE_PX) % WALK_SEQUENCE.length] };
       if (cat.mode === 'walk_start' && idleWalkOk) return { img: assets.sheets.idleWalk, frame: 5 };
-      if (cat.mode === 'attack') {
-        if (attackOk) return { img: assets.sheets.attack2, frame: ATTACK_STEPS[cat.attackStep].frame };
-        if (defOk) return { img: assets.sheets.defense, frame: 1 };
-      }
+      if (cat.mode === 'attack') return attackOk ? { img: assets.sheets.attack2, frame: ATTACK_STEPS[cat.attackStep].frame } : (defOk ? { img: assets.sheets.defense, frame: 1 } : null);
       if (idleWalkOk) return { img: assets.sheets.idleWalk, frame: cat.idleFrame };
       return null;
     }
@@ -1550,8 +1476,7 @@
       grad.addColorStop(0, `rgba(0, 0, 0, ${Math.min(0.92, alpha).toFixed(2)})`);
       grad.addColorStop(0.55, `rgba(0, 0, 0, ${(alpha * 0.52).toFixed(2)})`);
       grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = grad; ctx.beginPath(); ctx.arc(0, 0, rx, 0, Math.PI * 2); ctx.fill();
-      ctx.restore();
+      ctx.fillStyle = grad; ctx.beginPath(); ctx.arc(0, 0, rx, 0, Math.PI * 2); ctx.fill(); ctx.restore();
     }
 
     function drawCatShadow() {
@@ -1568,26 +1493,7 @@
       else if (!cat.onGround) { rx = 70; ry = 6; alpha = 0.46; }
       const scaleAir = 0.45 + 0.55 * fade;
       ctx.save(); ctx.beginPath(); ctx.rect(cat.x - 190, baseY - 14, 380, 18); ctx.clip();
-      drawSoftFootprintShadow(cat.x + shiftX, baseY, rx * scaleAir, ry * scaleAir, alpha * fade);
-      ctx.restore();
-    }
-
-    function drawCatSpecialEyes() {
-      if (!special.active) return;
-      const dir = cat.facing || 1;
-      const eyeY = cat.y - 78;
-      const eyeBaseX = cat.x + dir * 48;
-      ctx.save();
-      ctx.fillStyle = '#fde047';
-      ctx.shadowColor = '#facc15';
-      ctx.shadowBlur = 18;
-      ctx.beginPath();
-      ctx.ellipse(eyeBaseX - dir * 18, eyeY + 2, 11, 7, dir * 0.25, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.ellipse(eyeBaseX + dir * 14, eyeY - 2, 10, 6.5, dir * -0.2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+      drawSoftFootprintShadow(cat.x + shiftX, baseY, rx * scaleAir, ry * scaleAir, alpha * fade); ctx.restore();
     }
 
     function drawCat() {
@@ -1605,23 +1511,28 @@
       else if (cat.mode === 'stretch') breathY = Math.sin(t * 3.0) * 1.2;
       const bob = cat.mode === 'walk' ? Math.abs(Math.sin(walkDistance / 38)) * -2 : breathY;
 
-      ctx.save();
-      ctx.translate(cat.x, cat.y + bob); ctx.scale(cat.facing, scaleY);
+      ctx.save(); ctx.translate(cat.x, cat.y + bob); ctx.scale(cat.facing, scaleY);
       const chaseRat = rats.find((r) => r.fleeingNoCatch && r.fleeTimer > 0);
-      const warnExhaust = Boolean(chaseRat && chaseRat.fleeTimer <= CFG.CHASE_EXHAUST_WARN_SEC);
-      if (cat.invulnTimer > 0 || warnExhaust || cat.exhaustTimer > 0) {
-        const blinkRate = cat.exhaustTimer > 0 ? 8 : 14;
-        ctx.globalAlpha = Math.floor(lastTs * 0.001 * blinkRate) % 2 === 0 ? 0.52 : 0.96;
-      }
-      if (special.active) {
-        ctx.shadowColor = 'rgba(250, 204, 21, 0.7)';
-        ctx.shadowBlur = 18;
+      if (cat.invulnTimer > 0 || (chaseRat && chaseRat.fleeTimer <= CFG.CHASE_EXHAUST_WARN_SEC)) {
+        ctx.globalAlpha = Math.floor(lastTs * 0.001 * 14) % 2 === 0 ? 0.65 : 1;
       }
       ctx.drawImage(img, col * cw, row * ch, cw, ch, -drawW / 2, -drawH + CFG.SPRITE_FOOT_OFFSET, drawW, drawH);
       ctx.restore();
 
-      drawCatSpecialEyes();
-
+      if (cat.exhaustTimer > 0) {
+        const restRatio = Math.max(0, cat.exhaustTimer / cat.exhaustMaxTimer);
+        const barW = 74, barH = 4, bx = cat.x - barW * 0.5, by = cat.y - drawH - 26;
+        ctx.save();
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.65)';
+        ctx.fillRect(bx, by, barW, barH);
+        ctx.fillStyle = 'rgba(253, 224, 71, 0.9)';
+        ctx.fillRect(bx, by, barW * restRatio, barH);
+        ctx.font = '800 11px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#fef08a';
+        ctx.fillText('FÔLEGO', cat.x, by - 4);
+        ctx.restore();
+      }
       if (cat.alertTextTimer > 0) {
         ctx.fillStyle = '#ef4444'; ctx.font = '900 24px system-ui, sans-serif'; ctx.textAlign = 'center';
         ctx.fillText('!', cat.x, cat.y - drawH - 12);
@@ -1630,26 +1541,10 @@
 
     function drawAxisGuides() {
       if (!SHOW_AXIS_GUIDES) return;
-      ctx.save();
-      ctx.setLineDash([10, 8]);
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = 'rgba(250, 204, 21, 0.85)';
-      ctx.beginPath();
-      ctx.moveTo(0, CFG.CAT_GROUND_Y);
-      ctx.lineTo(CFG.VIEW_W, CFG.CAT_GROUND_Y);
-      ctx.stroke();
-
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
-      ctx.beginPath();
-      ctx.moveTo(0, CFG.WALL_TOP_Y);
-      ctx.lineTo(CFG.VIEW_W, CFG.WALL_TOP_Y);
-      ctx.stroke();
-
-      ctx.setLineDash([]);
-      ctx.fillStyle = '#fde047';
-      ctx.font = '700 12px monospace';
-      ctx.fillText(`EIXO Y: ${CFG.CAT_GROUND_Y}`, 16, CFG.CAT_GROUND_Y - 6);
-      ctx.restore();
+      ctx.save(); ctx.setLineDash([10, 8]); ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(250, 204, 21, 0.85)';
+      ctx.beginPath(); ctx.moveTo(0, CFG.CAT_GROUND_Y); ctx.lineTo(CFG.VIEW_W, CFG.CAT_GROUND_Y); ctx.stroke();
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)'; ctx.beginPath(); ctx.moveTo(0, CFG.WALL_TOP_Y); ctx.lineTo(CFG.VIEW_W, CFG.WALL_TOP_Y); ctx.stroke();
+      ctx.setLineDash([]); ctx.fillStyle = '#fde047'; ctx.font = '700 12px monospace'; ctx.fillText(`EIXO Y: ${CFG.CAT_GROUND_Y}`, 16, CFG.CAT_GROUND_Y - 6); ctx.restore();
     }
 
     function drawHud() {
@@ -1659,40 +1554,28 @@
         const ratio = Math.max(0, chaseRat.fleeTimer / CFG.AMBUSH_CHASE_WINDOW_SEC);
         const warn = chaseRat.fleeTimer <= CFG.CHASE_EXHAUST_WARN_SEC;
         const bw = 360, bh = 4, bx = (CFG.VIEW_W - bw) * 0.5, by = 12;
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.55)';
-        ctx.fillRect(bx, by, bw, bh);
-        ctx.fillStyle = warn ? '#fb7185' : '#fde047';
-        ctx.fillRect(bx, by, bw * ratio, bh);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.55)'; ctx.fillRect(bx, by, bw, bh);
+        ctx.fillStyle = warn ? '#fb7185' : '#fde047'; ctx.fillRect(bx, by, bw * ratio, bh);
       }
 
-      ctx.fillStyle = special.active ? '#0f172a' : 'rgba(248, 250, 252, 0.9)';
-      ctx.font = '800 18px system-ui, sans-serif';
-      ctx.textAlign = 'left';
+      ctx.fillStyle = special.active ? '#f8fafc' : 'rgba(248, 250, 252, 0.9)';
+      ctx.font = '800 18px system-ui, sans-serif'; ctx.textAlign = 'left';
       ctx.fillText(`PTS: ${score}   FUGAS: ${escapes}   HP: ${cat.hp}/${CFG.CAT_MAX_HP}`, 24, 34);
 
-      const ready = special.charges > 0;
-      ctx.fillStyle = special.active ? '#0f172a' : (ready ? '#fde047' : 'rgba(226, 232, 240, 0.8)');
+      const ready = special.charges > 0 || TEST_INFINITE_SPECIAL;
+      ctx.fillStyle = special.active ? '#e9d5ff' : (ready ? '#fde047' : 'rgba(226, 232, 240, 0.8)');
       ctx.font = '800 14px system-ui, sans-serif';
-      const statusTxt = ready
-        ? `SENTIDO GATO: ${special.charges}/${CFG.SPECIAL_MAX_CHARGES} [PRONTO!]`
-        : `SENTIDO GATO: ${special.ambushCaptures}/${CFG.SPECIAL_UNLOCK_CAPTURES} (30s)`;
+      const statusTxt = TEST_INFINITE_SPECIAL
+        ? `SENTIDO GATO: ${CFG.SPECIAL_MAX_CHARGES}/${CFG.SPECIAL_MAX_CHARGES} [TESTE]`
+        : (ready ? `SENTIDO GATO: ${special.charges}/${CFG.SPECIAL_MAX_CHARGES} [PRONTO!]` : `SENTIDO GATO: ${special.ambushCaptures}/${CFG.SPECIAL_UNLOCK_CAPTURES} (30s)`);
       ctx.fillText(statusTxt, 24, 60);
 
       for (let b = 0; b < 3; b++) {
-        const bx = 24 + b * 66;
-        const by = 68;
-        const bw = 58;
-        const bh = 10;
-        const fillUnits = Math.max(0, Math.min(2, special.charges - b * 2));
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.65)';
-        ctx.fillRect(bx, by, bw, bh);
-        if (fillUnits > 0) {
-          ctx.fillStyle = '#facc15';
-          ctx.fillRect(bx + 1, by + 1, (bw - 2) * (fillUnits / 2), bh - 2);
-        }
-        ctx.strokeStyle = 'rgba(253, 224, 71, 0.75)';
-        ctx.lineWidth = 1.2;
-        ctx.strokeRect(bx, by, bw, bh);
+        const bx = 24 + b * 66, by = 68, bw = 58, bh = 10;
+        const fillUnits = TEST_INFINITE_SPECIAL ? 2 : Math.max(0, Math.min(2, special.charges - b * 2));
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.65)'; ctx.fillRect(bx, by, bw, bh);
+        if (fillUnits > 0) { ctx.fillStyle = special.active ? '#c084fc' : '#facc15'; ctx.fillRect(bx + 1, by + 1, (bw - 2) * (fillUnits / 2), bh - 2); }
+        ctx.strokeStyle = 'rgba(253, 224, 71, 0.75)'; ctx.lineWidth = 1.2; ctx.strokeRect(bx, by, bw, bh);
       }
 
       const boss = rats.find(r => r.type === 'big' && r.ai === 'camp_attack' && !r.ambushIdle && r.hp > 0);
@@ -1709,21 +1592,11 @@
 
     function render() {
       const { scale, ox, oy } = getViewportTransform();
-      ctx.fillStyle = '#020617';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#020617'; ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-      ctx.save();
-      ctx.translate(ox, oy);
-      ctx.scale(scale, scale);
-      ctx.beginPath();
-      ctx.rect(0, 0, CFG.VIEW_W, CFG.VIEW_H);
-      ctx.clip();
+      ctx.save(); ctx.translate(ox, oy); ctx.scale(scale, scale); ctx.beginPath(); ctx.rect(0, 0, CFG.VIEW_W, CFG.VIEW_H); ctx.clip();
 
-      if (special.active) {
-        ctx.save();
-        ctx.filter = 'invert(1) saturate(0.25) contrast(1.08)';
-      }
-
+      if (special.active) { ctx.save(); ctx.filter = SPECTRAL_FILTER; }
       if (assets.bg.sky.complete && assets.bg.sky.naturalWidth > 0) ctx.drawImage(assets.bg.sky, 0, 0, CFG.VIEW_W, CFG.VIEW_H);
       if (assets.bg.moon.complete && assets.bg.moon.naturalWidth > 0) ctx.drawImage(assets.bg.moon, CFG.VIEW_W * 0.5 - CFG.MOON_SIZE * 0.5, CFG.MOON_Y, CFG.MOON_SIZE, CFG.MOON_SIZE);
       drawClouds();
@@ -1734,26 +1607,18 @@
       }
       drawWallLedgeShadow();
 
-      if (special.active) {
-        ctx.restore();
-        drawSpectralGhosts(false);
-      }
-
-      drawRats();
-      drawCat();
+      if (special.active) { ctx.restore(); drawSpectralVignette(); drawSpectralMist(); drawSpectralGhosts(false); }
+      drawRats(); drawCat();
       if (special.active) drawSpectralGhosts(true);
-      drawAxisGuides();
-      drawHud();
+      drawAxisGuides(); drawHud();
 
       if (assets.missing.length > 0) {
         ctx.fillStyle = 'rgba(127, 29, 29, 0.85)'; ctx.fillRect(16, 92, 650, 28);
-        ctx.fillStyle = '#fecaca'; ctx.font = 'bold 13px sans-serif';
-        ctx.fillText('Falha ao carregar: ' + assets.missing.join(', '), 24, 111);
+        ctx.fillStyle = '#fecaca'; ctx.font = 'bold 13px sans-serif'; ctx.fillText('Falha ao carregar: ' + assets.missing.join(', '), 24, 111);
       }
       if (fatalError) {
         ctx.fillStyle = 'rgba(127, 29, 29, 0.92)'; ctx.fillRect(16, 126, 760, 28);
-        ctx.fillStyle = '#fef08a'; ctx.font = 'bold 13px sans-serif';
-        ctx.fillText('Erro: ' + fatalError, 24, 145);
+        ctx.fillStyle = '#fef08a'; ctx.font = 'bold 13px sans-serif'; ctx.fillText('Erro: ' + fatalError, 24, 145);
       }
       ctx.restore();
     }
@@ -1787,27 +1652,17 @@
       window.addEventListener('mouseup', () => setState(false));
     }
 
-    bindHold('btnLeft', 'left');
-    bindHold('btnRight', 'right');
-    bindHold('btnUp', 'up');
-    bindHold('btnDown', 'down', onDownPress);
-    bindHold('btnTurbo', 'turbo');
+    bindHold('btnLeft', 'left'); bindHold('btnRight', 'right'); bindHold('btnUp', 'up'); bindHold('btnDown', 'down', onDownPress); bindHold('btnTurbo', 'turbo');
 
-    const setAttackHeld = (on) => {
-      input.attack = on; btnAttack.classList.toggle('active', on);
-      if (on) triggerAttackOrPounce();
-    };
-
+    const setAttackHeld = (on) => { input.attack = on; btnAttack.classList.toggle('active', on); if (on) triggerAttackOrPounce(); };
     btnAttack.addEventListener('touchstart', (e) => {
       if (e.cancelable) e.preventDefault();
       for (const t of e.changedTouches) activeTouches.set(t.identifier, 'attack');
       setAttackHeld(true);
     }, { passive: false });
-
     const releaseAttackTouch = (e) => {
       for (const t of e.changedTouches) if (activeTouches.get(t.identifier) === 'attack') activeTouches.delete(t.identifier);
-      input.attack = Array.from(activeTouches.values()).includes('attack');
-      btnAttack.classList.toggle('active', input.attack);
+      input.attack = Array.from(activeTouches.values()).includes('attack'); btnAttack.classList.toggle('active', input.attack);
     };
     window.addEventListener('touchend', releaseAttackTouch, { passive: true });
     window.addEventListener('touchcancel', releaseAttackTouch, { passive: true });
